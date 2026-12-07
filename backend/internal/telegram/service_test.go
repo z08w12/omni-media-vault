@@ -145,14 +145,35 @@ func TestClientSanitizesCredentialsAndRejectsRedirect(t *testing.T) {
 		t.Fatalf("unsafe error: %v", err)
 	}
 }
-func TestFetchUsesBotScopedFileAndVerifiesBytes(t *testing.T) {
+func TestFetchForwardedVideoUsesBotFile(t *testing.T) {
 	s, cat := testService(t)
 	s.cfg.APIFilesRoot = "/bot-api/data"
+	s.cfg.UserClientEnabled = true
 	ctx := context.Background()
-	if err := s.accept(ctx, videoUpdate(1, 42)); err != nil {
+	u := videoUpdate(1, 42)
+	u.Message.ForwardOrigin = &messageOrigin{
+		Type:      "channel",
+		MessageID: 229,
+		Chat:      &chatInfo{ID: -1001469932388, Type: "channel"},
+	}
+	if err := s.accept(ctx, u); err != nil {
 		t.Fatal(err)
 	}
-	jobs, _ := cat.ListImportJobs(ctx, "telegram", "", 0, 30)
+	duplicate := videoUpdate(2, 42)
+	duplicate.Message.ForwardFromChat = u.Message.ForwardOrigin.Chat
+	duplicate.Message.ForwardFromMessageID = u.Message.ForwardOrigin.MessageID
+	duplicate.Message.Caption += " https://t.me/c/1469932388/229"
+	if err := s.accept(ctx, duplicate); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := cat.ListImportJobs(ctx, "telegram", "", 0, 30)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("expected one queued job for the forwarded video, got %d: %v", len(jobs), err)
+	}
+	source, err := catalog.DecodeTelegramSource(jobs[0])
+	if err != nil || source.FileID != u.Message.Video.FileID || source.UniqueID != u.Message.Video.UniqueID {
+		t.Fatalf("expected the forwarded message's Bot API file, got %+v: %v", source, err)
+	}
 	file := filepath.Join(s.cfg.LocalFilesRoot, "video.mp4")
 	if err := os.WriteFile(file, []byte("video"), 0600); err != nil {
 		t.Fatal(err)
@@ -167,7 +188,17 @@ func TestFetchUsesBotScopedFileAndVerifiesBytes(t *testing.T) {
 	}))
 	defer server.Close()
 	s.client = &client{base: server.URL, token: "123:token", http: server.Client()}
-	before, _ := os.Stat(file)
+	beforeFile, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, statErr := beforeFile.Stat()
+	if err := beforeFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if statErr != nil {
+		t.Fatal(statErr)
+	}
 	var stages []string
 	result, err := s.Fetch(ctx, jobs[0], func(stage string, done, total int64) error { stages = append(stages, stage); return nil })
 	if err != nil || result.Size != 5 {
@@ -538,7 +569,7 @@ func TestAcceptTelegramChannelPost(t *testing.T) {
 	}
 }
 
-func TestAcceptForwardedChannelPost(t *testing.T) {
+func TestAcceptForwardedChannelPostWithoutMedia(t *testing.T) {
 	s, cat := testService(t)
 	s.cfg.UserClientEnabled = true
 	ctx := context.Background()
@@ -563,7 +594,6 @@ func TestAcceptForwardedChannelPost(t *testing.T) {
 				Username: "crds555",
 			},
 		},
-		Photo: []media{{FileID: "photo1", UniqueID: "uphoto1", Name: "photo.jpg", MIME: "image/jpeg", Size: 1000}},
 	}
 	u1 := update{ID: 11, Message: m1}
 	if err := s.accept(ctx, u1); err != nil {
@@ -576,6 +606,10 @@ func TestAcceptForwardedChannelPost(t *testing.T) {
 	}
 	if jobs[0].SourceLabel != "Telegram" {
 		t.Fatalf("expected SourceLabel Telegram, got %q", jobs[0].SourceLabel)
+	}
+	source, err := catalog.DecodeTelegramSource(jobs[0])
+	if err != nil || source.UniqueID != "tg:crds555_837" {
+		t.Fatalf("expected an MTProto source for a forward without media, got %+v: %v", source, err)
 	}
 	if jobs[0].RequestedTitle != "#北北学姐 #美腿 极品流出" {
 		t.Fatalf("expected RequestedTitle from caption, got %q", jobs[0].RequestedTitle)
@@ -609,4 +643,3 @@ func TestAcceptForwardedChannelPost(t *testing.T) {
 		t.Fatalf("expected 1 job after duplicate, got %d", len(jobsAfter))
 	}
 }
-

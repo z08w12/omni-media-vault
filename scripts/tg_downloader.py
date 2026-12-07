@@ -16,7 +16,7 @@ import sys
 import time
 
 try:
-    from telethon import TelegramClient, errors, functions
+    from telethon import TelegramClient, errors, functions, types, utils
     from telethon.sessions import StringSession
 except ImportError:
     print(json.dumps({
@@ -179,6 +179,28 @@ async def do_sign_in(args):
         sys.exit(1)
 
 
+async def resolve_channel(client, channel_input):
+    if not re.fullmatch(r"-?[0-9]+", channel_input):
+        return await client.get_input_entity(channel_input)
+
+    channel_id = int(channel_input)
+    if channel_id > 0:
+        channel_id = utils.get_peer_id(types.PeerChannel(channel_id))
+
+    try:
+        return await client.get_input_entity(channel_id)
+    except ValueError as error:
+        # Each download starts a fresh StringSession without a persisted entity cache.
+        async for dialog in client.iter_dialogs():
+            if dialog.id == channel_id:
+                return dialog.input_entity
+
+        raise ValueError(
+            "当前 MTProto 登录账号的会话列表中找不到该频道/群组。"
+            "请用同一账号确认已加入且能打开原消息；公开频道可发送 t.me/用户名/消息ID 格式的链接。"
+        ) from error
+
+
 def is_video_msg(m):
     if not m or not getattr(m, "media", None):
         return False
@@ -225,26 +247,15 @@ async def do_download(args):
             }), flush=True)
             sys.exit(1)
 
-        # Parse channel / entity
-        entity = None
         try:
-            entity_key = channel_input
-            if entity_key.startswith("-100") or entity_key.isdigit() or (entity_key.startswith("-") and entity_key[1:].isdigit()):
-                entity_key = int(entity_key)
-            entity = await client.get_entity(entity_key)
+            entity = await resolve_channel(client, channel_input)
         except Exception as e:
-            if str(channel_input).isdigit() and not str(channel_input).startswith("-"):
-                try:
-                    entity = await client.get_entity(int(f"-100{channel_input}"))
-                except Exception:
-                    pass
-            if not entity:
-                await client.disconnect()
-                print(json.dumps({
-                    "type": "error",
-                    "message": f"无法获取频道/群组 [{channel_input}]: {str(e)}"
-                }), flush=True)
-                sys.exit(1)
+            await client.disconnect()
+            print(json.dumps({
+                "type": "error",
+                "message": f"无法获取频道/群组 [{channel_input}]: {str(e)}"
+            }), flush=True)
+            sys.exit(1)
 
         try:
             msg = await client.get_messages(entity, ids=msg_id)

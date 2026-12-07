@@ -380,8 +380,15 @@ func (s *Service) prepareImport(ctx context.Context, u update) (catalog.Telegram
 				}
 			} else if s.Allowed(m.From.ID) {
 				r.Response = responseUnsupported
+				file := videoMedia(m)
+				isPhoto := false
+				if file == nil {
+					file = photoMedia(m)
+					isPhoto = file != nil
+				}
+				forwardedFile := file != nil && (m.ForwardOrigin != nil || m.ForwardFromChat != nil)
 				allText := strings.TrimSpace(m.Text + " " + m.Caption)
-				if link, found := ytdlp.ExtractPlatformLink(allText); found {
+				if link, found := ytdlp.ExtractPlatformLink(allText); found && !forwardedFile {
 					uniqueID := link.Prefix + link.ID
 					if existingID, err := s.cat.TelegramVideoID(ctx, botID, uniqueID); err == nil && existingID != "" {
 						dupLabel := "视频"
@@ -403,7 +410,7 @@ func (s *Service) prepareImport(ctx context.Context, u update) (catalog.Telegram
 						title = link.Platform + "-" + link.ID
 						tags = append([]string{link.Platform}, ytdlp.ExtractHashtags(allText)...)
 					}
-				} else if channel, msgID, isChannel := extractForwardChannelPost(m); isChannel && s.cfg.UserClientEnabled {
+				} else if channel, msgID, isChannel := extractForwardChannelPost(m); isChannel && s.cfg.UserClientEnabled && !forwardedFile {
 					channelSlug := channel
 					url := fmt.Sprintf("https://t.me/%s/%d", channel, msgID)
 					uniqueID := fmt.Sprintf("tg:%s_%d", channel, msgID)
@@ -433,40 +440,32 @@ func (s *Service) prepareImport(ctx context.Context, u update) (catalog.Telegram
 						title = postTitle
 						tags = append([]string{"Telegram"}, ytdlp.ExtractHashtags(m.Caption)...)
 					}
-				} else {
-					file := videoMedia(m)
-					isPhoto := false
-					if file == nil {
-						file = photoMedia(m)
-						isPhoto = file != nil
-					}
-					if file != nil {
-						r.Response = ""
-						if file.FileID == "" || file.UniqueID == "" {
-							r.Response = "文件信息不完整，请重新发送"
-						} else if !isPhoto && file.Size <= 0 {
-							r.Response = "无法确认视频大小，已拒绝下载，请重新发送视频"
-						} else if file.Size > 0 && s.cfg.MaxFileSizeBytes > 0 && file.Size > s.cfg.MaxFileSizeBytes {
-							r.Response = "文件超过配置的单文件大小限制"
+				} else if file != nil {
+					r.Response = ""
+					if file.FileID == "" || file.UniqueID == "" {
+						r.Response = "文件信息不完整，请重新发送"
+					} else if !isPhoto && file.Size <= 0 {
+						r.Response = "无法确认视频大小，已拒绝下载，请重新发送视频"
+					} else if file.Size > 0 && s.cfg.MaxFileSizeBytes > 0 && file.Size > s.cfg.MaxFileSizeBytes {
+						r.Response = "文件超过配置的单文件大小限制"
+					} else {
+						source = &catalog.TelegramSource{
+							BotID:    botID,
+							SenderID: m.From.ID,
+							FileID:   file.FileID,
+							UniqueID: file.UniqueID,
+							FileName: file.Name,
+							Size:     file.Size,
+							MIME:     file.MIME,
+						}
+						title = videoTitle(m.Caption, file.Name, m.Date)
+						if isPhoto {
+							tags = append([]string{"图片"}, ytdlp.ExtractHashtags(m.Caption)...)
 						} else {
-							source = &catalog.TelegramSource{
-								BotID:    botID,
-								SenderID: m.From.ID,
-								FileID:   file.FileID,
-								UniqueID: file.UniqueID,
-								FileName: file.Name,
-								Size:     file.Size,
-								MIME:     file.MIME,
-							}
-							title = videoTitle(m.Caption, file.Name, m.Date)
-							if isPhoto {
-								tags = append([]string{"图片"}, ytdlp.ExtractHashtags(m.Caption)...)
-							} else {
-								tags = ytdlp.ExtractHashtags(m.Caption)
-							}
-							if err := s.invalidateMissingVideo(ctx, botID, file.UniqueID); err != nil {
-								return catalog.TelegramImport{}, err
-							}
+							tags = ytdlp.ExtractHashtags(m.Caption)
+						}
+						if err := s.invalidateMissingVideo(ctx, botID, file.UniqueID); err != nil {
+							return catalog.TelegramImport{}, err
 						}
 					}
 				}
