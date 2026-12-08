@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -574,6 +575,21 @@ func DownloadVideoWithProgress(ctx context.Context, videoURL, jobDir string, max
 	} else if strings.Contains(lowerURL, "bilibili.com") || strings.Contains(lowerURL, "b23.tv") {
 		platform = "Bilibili"
 	}
+	downloadURL := videoURL
+	var playback taiAVPlayback
+	if page := taiAVPage(videoURL); page != nil {
+		client := newTaiAVClient()
+		defer client.CloseIdleConnections()
+		resolved, err := resolveTaiAVPlayback(ctx, client, page)
+		if err != nil && !errors.Is(err, errTaiAVPlayerMissing) {
+			return nil, err
+		}
+		if err == nil {
+			playback = resolved
+			downloadURL = playback.manifest
+			platform = "TaiAV"
+		}
+	}
 
 	bin := BinaryPath()
 	outTmpl := filepath.Join(jobDir, "%(id)s.%(ext)s")
@@ -593,7 +609,9 @@ func DownloadVideoWithProgress(ctx context.Context, videoURL, jobDir string, max
 		"--progress-template", "download:%(progress.downloaded_bytes)s/%(progress.total_bytes)s/%(progress.total_bytes_estimate)s",
 		"--print-json",
 	}
-	if cookiesFile := FindPlatformCookiesFile(jobDir, platform); cookiesFile != "" {
+	if playback.manifest != "" {
+		args = append(args, "--ignore-config", "--referer", playback.referer, "--user-agent", taiAVUserAgent)
+	} else if cookiesFile := FindPlatformCookiesFile(jobDir, platform); cookiesFile != "" {
 		// 复制到任务专属临时文件，防止 yt-dlp 回写覆盖或污染原 cookies 文件
 		tempCookies := filepath.Join(jobDir, ".job_cookies.txt")
 		if err := copyFileContentsWithFilter(cookiesFile, tempCookies, platform); err == nil {
@@ -606,7 +624,7 @@ func DownloadVideoWithProgress(ctx context.Context, videoURL, jobDir string, max
 	if maxSizeBytes > 0 {
 		args = append(args, "--max-filesize", fmt.Sprintf("%d", maxSizeBytes))
 	}
-	args = append(args, videoURL)
+	args = append(args, downloadURL)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -648,6 +666,12 @@ func DownloadVideoWithProgress(ctx context.Context, videoURL, jobDir string, max
 	}
 
 	if err := cmd.Wait(); err != nil {
+		if playback.manifest != "" {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, errors.New("网页播放清单下载失败，请检查视频是否仍可播放")
+		}
 		errStr := strings.TrimSpace(stderr.String())
 		if errStr == "" {
 			errStr = err.Error()
@@ -708,6 +732,10 @@ func DownloadVideoWithProgress(ctx context.Context, videoURL, jobDir string, max
 
 	var results []DownloadedVideo
 	for _, entry := range entries {
+		if playback.manifest != "" {
+			entry.Title = playback.title
+			entry.WebpageURL = playback.referer
+		}
 		expectedFile := filepath.Join(jobDir, entry.ID+".mp4")
 		if _, err := os.Stat(expectedFile); err != nil {
 			// Try finding any file with stem matching entry.ID
