@@ -7,6 +7,7 @@ import {
   changedVisualFields,
   configDocument,
   parseConfig,
+  removeRetiredConfigFields,
   type SettingsDraft,
   type VisualField,
 } from "../src/admin/settings/configYaml";
@@ -16,6 +17,46 @@ const nightlyDisabled = new Set<VisualField>(["nightlyDisabled"]);
 const nightlyStartTime = new Set<VisualField>(["nightlyStartTime"]);
 const nightlyTimezone = new Set<VisualField>(["nightlyTimezone"]);
 const previewConcurrency = new Set<VisualField>(["previewConcurrency"]);
+
+test("configuration cleanup drops retired fields and preserves active source text", () => {
+  const source = [
+    "# keep",
+    "drives:",
+    "  - id: legacy",
+    "    credentials: old",
+    "scanner:",
+    "  interval_seconds: 30",
+    "  max_depth: 2",
+    '  video_extensions: [".mp4"] # keep',
+    "preview: { duration_seconds: 9, segments: 5, width: 480, concurrency: 4 }",
+    "generation: { media_concurrency: 5, preview_concurrency: 2 }",
+    "tags: { builtin_pack_enabled: true, }",
+    "telegram:",
+    '  bot_token: "123:saved" # keep',
+    "  api_base_url: old",
+    "  api_files_root: old",
+    "  local_files_root: old",
+    "nightly: { cron_hour: 3 }",
+    "future: { enabled: true }",
+    "",
+  ].join("\r\n");
+  const expected = [
+    "# keep",
+    "scanner:",
+    '  video_extensions: [".mp4"] # keep',
+    "preview: { width: 480 }",
+    "generation: { preview_concurrency: 2 }",
+    "telegram:",
+    '  bot_token: "123:saved" # keep',
+    "nightly: { cron_hour: 3 }",
+    "future: { enabled: true }",
+    "",
+  ].join("\r\n");
+  assert.equal(removeRetiredConfigFields(source), expected);
+  assert.equal(removeRetiredConfigFields(expected), expected);
+  assert.deepEqual(parseConfig(expected).draft, parseConfig(source).draft);
+  assert.equal(removeRetiredConfigFields("{drives: [old],} # keep\n"), "{} # keep\n");
+});
 
 test("global preview switch defaults on and rejects non-boolean YAML", () => {
   assert.equal(parseConfig("").draft.previewEnabled, true);

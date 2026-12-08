@@ -7,14 +7,54 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/video-site/backend/internal/catalog"
 )
+
+func (a *AdminServer) handleDownloadMedia(w http.ResponseWriter, r *http.Request) {
+	v, err := a.Catalog.GetVideo(r.Context(), routeParam(r, "id"))
+	if err != nil {
+		writeCatalogLookupError(w, r, err)
+		return
+	}
+	if v.DriveID == "" || v.FileID == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if a.MediaProxy == nil {
+		http.Error(w, "媒体存储服务暂不可用", http.StatusServiceUnavailable)
+		return
+	}
+	a.MediaProxy.ServeDownload(w, r, v.DriveID, v.FileID, mediaDownloadName(v))
+}
+
+func mediaDownloadName(v *catalog.Video) string {
+	name := path.Base(strings.ReplaceAll(v.FileName, `\`, "/"))
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || strings.ContainsRune(`/\:*?"<>|`, r) {
+			return '_'
+		}
+		return r
+	}, name)
+	name = strings.Trim(name, " .")
+	if name == "" {
+		name = "media"
+	}
+	ext := strings.TrimPrefix(strings.TrimSpace(v.Ext), ".")
+	if path.Ext(name) == "" && ext != "" && len(ext) <= 16 && strings.IndexFunc(ext, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) == -1 {
+		name += "." + ext
+	}
+	return name
+}
 
 func (a *AdminServer) handleAdminListVideos(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()

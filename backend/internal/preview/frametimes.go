@@ -4,7 +4,7 @@ package preview
 // 选段方案只由时长决定，因此该映射与实际生成 teaser 时使用的主选段一致；
 // 若当时某段回退到了备选起点，对应帧只会比不上而不会误对齐。
 func TeaserFrameSourceTimes(duration float64, frameCount int) []float64 {
-	plan := buildTeaserPlan(Config{}, duration)
+	plan := buildTeaserPlan(duration)
 	if len(plan.starts) == 0 || plan.eachSec <= 0 || frameCount <= 0 {
 		return nil
 	}

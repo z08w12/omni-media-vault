@@ -30,13 +30,11 @@ import (
 )
 
 type Config struct {
-	FFmpegPath      string
-	FFprobePath     string
-	FFmpegThreads   int
-	DurationSeconds int // 兼容旧配置；当前预览视频每段固定 3 秒
-	Width           int
-	Segments        int    // 兼容旧配置；当前 30 秒及以上视频固定使用 4 段
-	LocalDir        string // 本地预览视频和封面目录
+	FFmpegPath    string
+	FFprobePath   string
+	FFmpegThreads int
+	Width         int
+	LocalDir      string // 本地预览视频和封面目录
 }
 
 func generationDriveID(drv drives.Drive) string {
@@ -77,14 +75,8 @@ func New(cfg Config) *Generator {
 	if cfg.FFprobePath == "" {
 		cfg.FFprobePath = "ffprobe"
 	}
-	if cfg.DurationSeconds != 3 {
-		cfg.DurationSeconds = 3
-	}
 	if cfg.Width == 0 {
 		cfg.Width = 480
-	}
-	if cfg.Segments <= 0 {
-		cfg.Segments = 3
 	}
 	return &Generator{cfg: cfg}
 }
@@ -96,14 +88,7 @@ type teaserPlan struct {
 	eachSec float64
 }
 
-func buildTeaserPlan(cfg Config, duration float64) teaserPlan {
-	if cfg.DurationSeconds != 3 {
-		cfg.DurationSeconds = 3
-	}
-	if cfg.Segments <= 0 {
-		cfg.Segments = 3
-	}
-
+func buildTeaserPlan(duration float64) teaserPlan {
 	segs := 1
 	if duration > 0 && duration < 30 {
 		segs = 3
@@ -537,7 +522,7 @@ func preferredSourceDuration(probe localMediaProbe) float64 {
 // --- 预览视频 ---
 
 // Generate 拉取预览视频到本地临时文件，返回路径。
-// 根据 Config.Segments 和视频时长决定是单段还是多段拼接。
+// 根据视频时长选取片段并拼接预览。
 func (g *Generator) Generate(ctx context.Context, link *drives.StreamLink, duration float64) (string, error) {
 	return g.generateSerialWithRefresh(ctx, duration, link, nil)
 }
@@ -571,7 +556,7 @@ func (g *Generator) generateSerialWithRefresh(
 		return "", err
 	}
 
-	plan := buildTeaserPlan(g.cfg, duration)
+	plan := buildTeaserPlan(duration)
 	starts := plan.starts
 	eachSec := plan.eachSec
 	if len(starts) == 0 {

@@ -21,6 +21,18 @@ import (
 const configWatchInterval = time.Second
 
 var ErrVersionConflict = errors.New("config.yaml changed since it was loaded")
+var ErrRetiredConfigField = errors.New("配置字段已停用")
+
+var retiredConfigFields = []struct{ section, key string }{
+	{"", "drives"},
+	{"scanner", "interval_seconds"},
+	{"scanner", "max_depth"},
+	{"preview", "duration_seconds"},
+	{"preview", "segments"},
+	{"preview", "concurrency"},
+	{"generation", "media_concurrency"},
+	{"tags", "builtin_pack_enabled"},
+}
 
 // LiveSettings is the subset of config.yaml that the running process can
 // safely apply without rebuilding its long-lived dependencies.
@@ -32,7 +44,7 @@ type LiveSettings struct {
 	NightlyDisabled        bool   `json:"nightlyDisabled"`
 	NightlyStartTime       string `json:"nightlyStartTime"`
 	NightlyTimezone        string `json:"nightlyTimezone"`
-	BuiltinTagsEnabled     bool   `json:"builtinTagsEnabled"`
+	BuiltinTagsEnabled     bool   `json:"builtinTagsEnabled"` // Deprecated response field, always false.
 	PreviewConcurrency     int    `json:"previewConcurrency"`
 }
 
@@ -40,8 +52,7 @@ type LiveSettings struct {
 // settings implementation. They are consulted only when config.yaml does not
 // yet contain the corresponding field.
 type LegacyRuntimeSettings struct {
-	NightlyStartTime   *string
-	BuiltinTagsEnabled *bool
+	NightlyStartTime *string
 }
 
 type SaveResult struct {
@@ -95,7 +106,6 @@ func DefaultLiveSettings() LiveSettings {
 		NightlyDisabled:        DefaultNightlyDisabled,
 		NightlyStartTime:       DefaultNightlyStartTime,
 		NightlyTimezone:        DefaultNightlyTimezone,
-		BuiltinTagsEnabled:     DefaultBuiltinTagsEnabled,
 		PreviewConcurrency:     DefaultGenerationConcurrency,
 		ThumbnailConcurrency:   DefaultGenerationConcurrency,
 		FingerprintConcurrency: DefaultGenerationConcurrency,
@@ -112,7 +122,6 @@ func liveSettingsFromConfig(cfg *Config) LiveSettings {
 		NightlyDisabled:        cfg.Nightly.Disabled,
 		NightlyStartTime:       cfg.Nightly.StartTime,
 		NightlyTimezone:        cfg.Nightly.Timezone,
-		BuiltinTagsEnabled:     cfg.Tags.IsBuiltinPackEnabled(),
 		PreviewConcurrency:     cfg.Generation.PreviewConcurrency,
 		ThumbnailConcurrency:   cfg.Generation.ThumbnailConcurrency,
 		FingerprintConcurrency: cfg.Generation.FingerprintConcurrency,
@@ -187,6 +196,9 @@ func (m *Manager) ReplaceYAML(data []byte, expectedVersion string) (SaveResult, 
 	if err := validateTelegramDeploymentFieldsRemoved(data); err != nil {
 		return SaveResult{}, err
 	}
+	if err := validateRetiredFieldsRemoved(data); err != nil {
+		return SaveResult{}, err
+	}
 	candidate, err := Parse(data)
 	if err != nil {
 		return SaveResult{}, err
@@ -232,10 +244,8 @@ func (m *Manager) ReplaceYAML(data []byte, expectedVersion string) (SaveResult, 
 // real YAML document. Existing YAML values always win over SQLite values;
 // cron_hour is converted to start_time and then removed to avoid two competing
 // fields. Missing timezone values are made explicit so future scheduling no
-// longer depends on the host. The built-in tag switch is migrated from SQLite
-// when the YAML field is absent. Retired settings and the unused drives field
-// are removed at the same boundary; comments and unrelated unknown nodes are
-// retained by yaml.Node encoding.
+// longer depends on the host. Retired settings are removed while comments and
+// unrelated unknown nodes are retained by yaml.Node encoding.
 func (m *Manager) MigrateLegacyRuntimeSettings(legacy LegacyRuntimeSettings) (bool, error) {
 	if m == nil {
 		return false, errors.New("configuration manager is unavailable")
@@ -277,27 +287,14 @@ func (m *Manager) MigrateLegacyRuntimeSettings(legacy LegacyRuntimeSettings) (bo
 		setScalarValue(nightly, "timezone", parsed.Nightly.Timezone)
 		changed = true
 	}
-	tags, _ := mappingValue(document, "tags")
-	if deleteMappingValue(tags, "builtin_pack_enabled") {
-		changed = true
-	}
-
-	// Drive definitions have always been persisted and loaded from SQLite. Any
-	// YAML drives node is therefore dead configuration and can contain stale
-	// credentials. Remove the complete node regardless of whether it is empty.
-	if deleteMappingValue(document, "drives") {
-		changed = true
-	}
-	// The former per-drive preview limit and shared media budget no longer
-	// control generation. Remove them so the source editor cannot present
-	// ineffective controls alongside the three independent global limits.
-	preview, _ := mappingValue(document, "preview")
-	if deleteMappingValue(preview, "concurrency") {
-		changed = true
-	}
-	generation, _ := mappingValue(document, "generation")
-	if deleteMappingValue(generation, "media_concurrency") {
-		changed = true
+	for _, field := range retiredConfigFields {
+		section := document
+		if field.section != "" {
+			section, _ = mappingValue(document, field.section)
+		}
+		if deleteMappingValue(section, field.key) {
+			changed = true
+		}
 	}
 
 	if !changed {
@@ -455,6 +452,25 @@ func deleteMappingValue(parent *yaml.Node, key string) bool {
 	return false
 }
 
+func validateRetiredFieldsRemoved(data []byte) error {
+	var document map[string]any
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return err
+	}
+	for _, field := range retiredConfigFields {
+		section := document
+		key := field.key
+		if field.section != "" {
+			section, _ = document[field.section].(map[string]any)
+			key = field.section + "." + key
+		}
+		if _, exists := section[field.key]; exists {
+			return fmt.Errorf("%w，请移除 %s", ErrRetiredConfigField, key)
+		}
+	}
+	return nil
+}
+
 func hasRestartRequiredChange(before, after []byte) bool {
 	var beforeDocument any
 	var afterDocument any
@@ -472,11 +488,17 @@ func removeLiveDocumentValues(document any) {
 		return
 	}
 	delete(root, "telegram")
+	for _, field := range retiredConfigFields {
+		if field.section == "" {
+			delete(root, field.key)
+		} else {
+			removeNestedValue(root, field.section, field.key)
+		}
+	}
 	removeNestedValue(root, "nightly", "start_time")
 	removeNestedValue(root, "nightly", "cron_hour")
 	removeNestedValue(root, "nightly", "timezone")
 	removeNestedValue(root, "nightly", "disabled")
-	removeNestedValue(root, "tags", "builtin_pack_enabled")
 	removeNestedValue(root, "preview", "enabled")
 	removeNestedValue(root, "generation", "preview_concurrency")
 	removeNestedValue(root, "generation", "thumbnail_concurrency")

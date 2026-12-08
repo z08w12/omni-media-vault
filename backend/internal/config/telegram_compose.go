@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -72,7 +73,8 @@ func readTelegramCompose(filename string) (telegramDeployment, error) {
 	if !ok {
 		return empty, errors.New("Telegram Compose 缺少 telegram-bot-api 服务")
 	}
-	mounts, err := readComposeMounts(bot.Volumes, filepath.Dir(filename))
+	website, inDocker := document.Services["video-site-91"]
+	mounts, err := readComposeMounts(bot.Volumes, filepath.Dir(filename), inDocker)
 	if err != nil {
 		return empty, err
 	}
@@ -92,7 +94,6 @@ func readTelegramCompose(filename string) (telegramDeployment, error) {
 	if storage == nil {
 		return empty, errors.New("Telegram Compose 缺少配套 Bot API 的数据目录挂载")
 	}
-	website, inDocker := document.Services["video-site-91"]
 	if website.NetworkMode != "" {
 		return empty, errors.New("Telegram 自动连接需要使用 Compose 服务网络，请移除网站的 network_mode")
 	}
@@ -108,7 +109,7 @@ func readTelegramCompose(filename string) (telegramDeployment, error) {
 	}
 	// The Compose file describes both container namespaces. Match the shared
 	// source, then use the website container's target rather than a host path.
-	peers, err := readComposeMounts(website.Volumes, filepath.Dir(filename))
+	peers, err := readComposeMounts(website.Volumes, filepath.Dir(filename), inDocker)
 	if err != nil {
 		return empty, err
 	}
@@ -130,27 +131,32 @@ func readTelegramCompose(filename string) (telegramDeployment, error) {
 			return empty, errors.New("网站的 Telegram 数据目录不能包含独立的子目录挂载")
 		}
 	}
-	return telegramDeployment{apiBaseURL: apiBaseURL, apiRoot: storage.Target, localRoot: filepath.FromSlash(local.Target)}, nil
+	return telegramDeployment{apiBaseURL: apiBaseURL, apiRoot: storage.Target, localRoot: local.Target}, nil
 }
 
-func readComposeMounts(nodes []yaml.Node, directory string) ([]composeMount, error) {
+func readComposeMounts(nodes []yaml.Node, directory string, inDocker bool) ([]composeMount, error) {
 	mounts := make([]composeMount, 0, len(nodes))
 	targets := make(map[string]bool)
 	for _, node := range nodes {
 		var mount composeMount
 		if node.Kind == yaml.ScalarNode && node.Tag == "!!str" {
-			parts := strings.Split(node.Value, ":")
+			volume := filepath.VolumeName(node.Value)
+			if len(volume) != 2 || volume[1] != ':' {
+				volume = ""
+			}
+			parts := strings.Split(strings.TrimPrefix(node.Value, volume), ":")
 			if len(parts) < 2 || len(parts) > 3 {
 				return nil, errors.New("Telegram Compose 请使用明确的 source:target 挂载或长格式挂载")
 			}
-			mount.Source, mount.Target = parts[0], parts[1]
+			mount.Source, mount.Target = volume+parts[0], parts[1]
 			if len(parts) == 3 {
 				for _, option := range strings.Split(parts[2], ",") {
 					mount.ReadOnly = mount.ReadOnly || option == "ro"
 				}
 			}
 			mount.Type = "volume"
-			if filepath.IsAbs(mount.Source) || strings.HasPrefix(mount.Source, "./") || strings.HasPrefix(mount.Source, "../") {
+			if filepath.IsAbs(mount.Source) || (inDocker && path.IsAbs(mount.Source)) ||
+				strings.HasPrefix(mount.Source, "./") || strings.HasPrefix(mount.Source, "../") {
 				mount.Type = "bind"
 			}
 		} else if node.Kind != yaml.MappingNode || node.Decode(&mount) != nil {
@@ -169,10 +175,15 @@ func readComposeMounts(nodes []yaml.Node, directory string) ([]composeMount, err
 			if strings.HasPrefix(mount.Source, "~") {
 				return nil, errors.New("Telegram Compose 宿主机目录请填写绝对路径或相对路径")
 			}
-			if !filepath.IsAbs(mount.Source) {
-				mount.Source = filepath.Join(directory, mount.Source)
+			if inDocker && path.IsAbs(mount.Source) {
+				// The Compose host and container can use a different path syntax from the process parsing this file.
+				mount.Source = path.Clean(mount.Source)
+			} else {
+				if !filepath.IsAbs(mount.Source) {
+					mount.Source = filepath.Join(directory, mount.Source)
+				}
+				mount.Source = filepath.Clean(mount.Source)
 			}
-			mount.Source = filepath.Clean(mount.Source)
 		case "volume":
 			if strings.ContainsAny(mount.Source, "/\\") || mount.Source == "." || mount.Source == ".." {
 				return nil, errors.New("Telegram Compose 数据卷名称无效")
@@ -194,7 +205,7 @@ func validateTelegramDeploymentFieldsRemoved(data []byte) error {
 	}
 	for _, name := range []string{"api_base_url", "api_files_root", "local_files_root"} {
 		if _, exists := document.Telegram[name]; exists {
-			return errors.New("Telegram 连接地址和文件目录由 Compose 自动配置，请移除网站 YAML 中的 " + name)
+			return fmt.Errorf("%w，请移除 telegram.%s，连接地址和文件目录由 Compose 配置", ErrRetiredConfigField, name)
 		}
 	}
 	return nil

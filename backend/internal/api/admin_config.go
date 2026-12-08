@@ -66,6 +66,7 @@ func (a *AdminServer) handlePutConfigYAML(w http.ResponseWriter, r *http.Request
 			writeErr(w, r, http.StatusConflict, err)
 		case errors.Is(err, config.ErrInvalidNightlyStartTime),
 			errors.Is(err, config.ErrInvalidNightlyTimezone),
+			errors.Is(err, config.ErrRetiredConfigField),
 			errors.Is(err, config.ErrAdminConfigRemoved):
 			writeErr(w, r, http.StatusBadRequest, err)
 		default:

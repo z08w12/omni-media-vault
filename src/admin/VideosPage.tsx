@@ -11,6 +11,7 @@ import { Link, useSearchParams } from "react-router";
 import {
   Ban,
   Check,
+  Download,
   Edit,
   Film,
   RefreshCw,
@@ -1847,6 +1848,15 @@ function CurrentVideoCard({
           >
             <Edit size={15} />
           </button>
+          <a
+            className="admin-btn admin-video-action-icon-button"
+            href={api.mediaDownloadURL(video.id)}
+            download
+            title="下载原文件"
+            aria-label={`下载「${video.title}」原文件`}
+          >
+            <Download size={15} />
+          </a>
           {showTranscode && (
             <button
               type="button"

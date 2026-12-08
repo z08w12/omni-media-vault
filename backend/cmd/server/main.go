@@ -224,6 +224,7 @@ func main() {
 		UploadDir:      app.localUploadDir(),
 		FFprobePath:    cfg.Preview.FFprobePath,
 		DiskReserve:    cfg.RemoteUpload.DiskReserveBytes,
+		GetDiskReserve: func() int64 { return configManager.RemoteUploadSettings().DiskReserveBytes },
 		IdleTimeout:    time.Duration(cfg.RemoteUpload.IdleTimeoutSeconds) * time.Second,
 		OnVideoUploaded: func(v *catalog.Video) {
 			app.enqueueUploadedVideo(ctx, v)
@@ -338,6 +339,7 @@ func main() {
 		Telegram:               telegramService,
 		Imports:                remoteUploader,
 		Catalog:                cat,
+		MediaProxy:             app.proxy,
 		Auth:                   authr,
 		Backups:                backupManager,
 		BackupTransfers:        backupTransferManager,

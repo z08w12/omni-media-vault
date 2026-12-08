@@ -39,6 +39,7 @@ import {
   isValidStartTime,
   isValidTimezone,
   parseConfig,
+  removeRetiredConfigFields,
   type SettingsDraft,
   type VisualField,
 } from "./settings/configYaml";
@@ -63,9 +64,15 @@ const LazyConfigDiffModal = lazy(loadConfigDiffModal);
 
 type LoadedConfig = {
   content: string;
+  editableContent: string;
   version: string;
   visual: SettingsDraft;
 };
+
+function configSnapshot(next: api.ConfigYAMLDocument): LoadedConfig {
+  const editableContent = removeRetiredConfigFields(next.content);
+  return { ...next, editableContent, visual: parseConfig(editableContent).draft };
+}
 
 type PendingSave = {
   before: string;
@@ -210,7 +217,8 @@ export function SettingsPage() {
   );
   const dirty =
     loaded !== null &&
-    (sourceTouched ? workingYAML !== loaded.content : visualDirtyFields.size > 0);
+    (sourceTouched ? workingYAML !== loaded.content :
+      visualDirtyFields.size > 0 || loaded.editableContent !== loaded.content);
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const timeValid = isValidStartTime(draft.nightlyStartTime);
@@ -257,11 +265,10 @@ export function SettingsPage() {
       const next = await api.getConfigYAML();
       if (silent && dirtyRef.current) return;
       try {
-        const parsed = parseConfig(next.content);
-        const snapshot = { ...next, visual: parsed.draft };
+        const snapshot = configSnapshot(next);
         setLoaded(snapshot);
-        setDraft(parsed.draft);
-        setWorkingYAML(next.content);
+        setDraft(snapshot.visual);
+        setWorkingYAML(snapshot.editableContent);
         setSourceTouched(false);
         setSourceError("");
       } catch (parseError) {
@@ -270,7 +277,7 @@ export function SettingsPage() {
         // the bytes currently on disk.
         const message =
           parseError instanceof Error ? parseError.message : "config.yaml 格式无效";
-        setLoaded({ ...next, visual: DEFAULT_DRAFT });
+        setLoaded({ ...next, editableContent: next.content, visual: DEFAULT_DRAFT });
         setDraft(DEFAULT_DRAFT);
         setWorkingYAML(next.content);
         setSourceTouched(true);
@@ -326,8 +333,8 @@ export function SettingsPage() {
 
   function candidateForLatest(latest: api.ConfigYAMLDocument) {
     if (!loaded) throw new Error("配置尚未加载");
-    if (sourceTouched) return workingYAML;
-    return applyVisualFields(latest.content, draft, visualDirtyFields);
+    const source = removeRetiredConfigFields(sourceTouched ? workingYAML : latest.content);
+    return sourceTouched ? source : applyVisualFields(source, draft, visualDirtyFields);
   }
 
   async function prepareSave(event: FormEvent) {
@@ -361,10 +368,10 @@ export function SettingsPage() {
       parseConfig(candidate);
       if (candidate === latest.content) {
         show("磁盘配置已经包含这些更改", "info");
-        const visual = parseConfig(latest.content).draft;
-        setLoaded({ ...latest, visual });
-        setWorkingYAML(latest.content);
-        setDraft(visual);
+        const snapshot = configSnapshot(latest);
+        setLoaded(snapshot);
+        setWorkingYAML(snapshot.editableContent);
+        setDraft(snapshot.visual);
         setSourceTouched(false);
         return;
       }
@@ -397,7 +404,7 @@ export function SettingsPage() {
 
       const response = await api.updateConfigYAML(pendingSave.after, pendingSave.version);
       const visual = parseConfig(pendingSave.after).draft;
-      setLoaded({ content: pendingSave.after, version: response.version, visual });
+      setLoaded({ content: pendingSave.after, editableContent: pendingSave.after, version: response.version, visual });
       setWorkingYAML(pendingSave.after);
       setDraft(visual);
       setSourceTouched(false);
@@ -429,9 +436,9 @@ export function SettingsPage() {
 
   function resetDraft() {
     if (!loaded) return;
-    setWorkingYAML(loaded.content);
+    setWorkingYAML(loaded.editableContent);
     try {
-      const parsed = parseConfig(loaded.content);
+      const parsed = parseConfig(loaded.editableContent);
       setDraft(parsed.draft);
       setSourceTouched(false);
       setSourceError("");
@@ -479,7 +486,7 @@ export function SettingsPage() {
       setWorkingYAML((prevYAML) => {
         try {
           if (loaded && !sourceTouched && changedVisualFields(loaded.visual, next).size === 0) {
-            return loaded.content;
+            return loaded.editableContent;
           }
           return applyVisualFields(prevYAML, next, changed);
         } catch (error) {
@@ -499,11 +506,10 @@ export function SettingsPage() {
   async function reloadConfig() {
     try {
       const next = await api.getConfigYAML();
-      const parsed = parseConfig(next.content);
-      const snapshot = { ...next, visual: parsed.draft };
+      const snapshot = configSnapshot(next);
       setLoaded(snapshot);
-      setDraft(parsed.draft);
-      setWorkingYAML(next.content);
+      setDraft(snapshot.visual);
+      setWorkingYAML(snapshot.editableContent);
       setSourceTouched(false);
       setSourceError("");
       setPendingSave(null);

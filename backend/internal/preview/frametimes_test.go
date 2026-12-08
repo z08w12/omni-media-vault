@@ -22,7 +22,7 @@ func TestTeaserFrameSourceTimesLongVideo(t *testing.T) {
 
 func TestTeaserFrameSourceTimesMatchesPlan(t *testing.T) {
 	for _, duration := range []float64{45, 130, 599, 600, 3600} {
-		plan := buildTeaserPlan(Config{}, duration)
+		plan := buildTeaserPlan(duration)
 		times := TeaserFrameSourceTimes(duration, 12)
 		if len(times) == 0 {
 			t.Fatalf("duration %f: no times", duration)
@@ -43,7 +43,7 @@ func TestTeaserFrameSourceTimesMatchesPlan(t *testing.T) {
 func TestTeaserFrameSourceTimesCapsAtPlan(t *testing.T) {
 	// 短视频段数少，帧数不能超过段数 × 每段秒数。
 	times := TeaserFrameSourceTimes(20, 12)
-	plan := buildTeaserPlan(Config{}, 20)
+	plan := buildTeaserPlan(20)
 	max := int(float64(len(plan.starts)) * plan.eachSec)
 	if len(times) > max {
 		t.Fatalf("len = %d, want <= %d", len(times), max)

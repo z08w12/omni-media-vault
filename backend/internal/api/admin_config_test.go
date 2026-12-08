@@ -46,7 +46,7 @@ func TestConfigYAMLPutValidatesPersistsAndPublishes(t *testing.T) {
 	get := httptest.NewRecorder()
 	server.handleGetConfigYAML(get, httptest.NewRequest(http.MethodGet, "/admin/api/config.yaml", nil))
 
-	candidate := "# keep\nnightly:\n  disabled: true\n  start_time: \"00:45\"\n  timezone: Asia/Shanghai\ntags:\n  builtin_pack_enabled: false\ngeneration:\n  thumbnail_concurrency: 2\n  preview_concurrency: 3\n  fingerprint_concurrency: 4\nfuture:\n  value: keep\n"
+	candidate := "# keep\nnightly:\n  disabled: true\n  start_time: \"00:45\"\n  timezone: Asia/Shanghai\ngeneration:\n  thumbnail_concurrency: 2\n  preview_concurrency: 3\n  fingerprint_concurrency: 4\nfuture:\n  value: keep\n"
 	request := httptest.NewRequest(http.MethodPut, "/admin/api/config.yaml", strings.NewReader(candidate))
 	request.Header.Set("If-Match", get.Header().Get("ETag"))
 	recorder := httptest.NewRecorder()
@@ -129,6 +129,29 @@ func TestConfigYAMLPutRejectsAdministratorCredentials(t *testing.T) {
 	}
 	if string(written) != string(original) {
 		t.Fatal("rejected administrator config was persisted")
+	}
+}
+
+func TestConfigYAMLPutRejectsRetiredFieldsWithoutChangingFile(t *testing.T) {
+	const original = "preview: {width: 480}\n"
+	server, path := newConfigAPIForTest(t, original)
+	for _, test := range []struct{ source, field string }{
+		{"drives: [{id: stale, password: sample-secret}]", "drives"},
+		{"preview: {segments: 5}", "preview.segments"},
+		{"scanner: {max_depth: 3}", "scanner.max_depth"},
+		{"tags: {builtin_pack_enabled: true}", "tags.builtin_pack_enabled"},
+		{"telegram: {api_base_url: 'http://localhost:7878'}", "telegram.api_base_url"},
+	} {
+		response := httptest.NewRecorder()
+		server.handlePutConfigYAML(response, httptest.NewRequest(http.MethodPut, "/admin/api/config.yaml", strings.NewReader(test.source)))
+		body := response.Body.String()
+		if response.Code != http.StatusBadRequest || !strings.Contains(body, test.field) || strings.Contains(body, "sample-secret") {
+			t.Errorf("%s: status=%d body=%s", test.field, response.Code, body)
+		}
+	}
+	written, err := os.ReadFile(path)
+	if err != nil || string(written) != original {
+		t.Fatalf("rejected a change but config is %q: %v", written, err)
 	}
 }
 

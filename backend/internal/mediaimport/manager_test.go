@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/video-site/backend/internal/catalog"
+	"github.com/video-site/backend/internal/config"
 )
 
 func TestManagerDownloadsValidatesAndFinalizesVideo(t *testing.T) {
@@ -204,6 +205,35 @@ func TestManagerFailsSafelyWhenDiskReserveWouldBeConsumed(t *testing.T) {
 		t.Fatalf("failed job = %#v", failed)
 	}
 	assertNoRemoteParts(t, uploadDir)
+}
+
+func TestManagerUsesSavedDiskReserveWithoutRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("remote_upload: {disk_reserve_bytes: 100}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := config.NewManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, _, _ := newTestManager(t, Config{
+		DiskReserve:    settings.RemoteUploadSettings().DiskReserveBytes,
+		GetDiskReserve: func() int64 { return settings.RemoteUploadSettings().DiskReserveBytes },
+	})
+	manager.availableBytes = func(string) (int64, error) { return 250, nil }
+	if err := manager.ensureDiskSpace(100); err != nil {
+		t.Fatal(err)
+	}
+	result, err := settings.ReplaceYAML([]byte("remote_upload: {disk_reserve_bytes: 200}\n"), "")
+	if err != nil || result.RestartRequired {
+		t.Fatalf("saving reserve: %+v, %v", result, err)
+	}
+	if err := manager.ensureDiskSpace(100); err == nil {
+		t.Fatal("download accepted a write that would consume the updated reserve")
+	}
+	if err := manager.ensureDiskSpace(50); err != nil {
+		t.Fatalf("download rejected a write that fits the updated reserve: %v", err)
+	}
 }
 
 func TestManagerFailsAfterBodyIdleTimeoutWithoutLeakingURL(t *testing.T) {

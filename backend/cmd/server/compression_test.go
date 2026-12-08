@@ -48,6 +48,7 @@ func TestResponseCompressionMiddlewareLeavesSmallAndMediaResponsesAlone(t *testi
 	}{
 		{name: "small", path: "/api/settings/theme", body: `{"theme":"dark"}`},
 		{name: "media", path: "/p/preview/video", body: strings.Repeat("video", 1024)},
+		{name: "admin original file", path: "/admin/api/videos/video/download", body: strings.Repeat("media", 1024)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			handler := responseCompressionMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

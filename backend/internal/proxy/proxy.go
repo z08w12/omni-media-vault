@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -329,11 +330,22 @@ func linkCacheKey(d drives.Drive, driveID, fileID string, header http.Header) st
 }
 
 func (p *Proxy) ServeStream(w http.ResponseWriter, r *http.Request, driveID, fileID string) {
+	p.serveStream(w, r, driveID, fileID, "")
+}
+
+// ServeDownload relays the original file with a browser attachment name.
+func (p *Proxy) ServeDownload(w http.ResponseWriter, r *http.Request, driveID, fileID, filename string) {
+	w.Header().Set("Cache-Control", "no-store")
+	p.serveStream(w, r, driveID, fileID, filename)
+}
+
+func (p *Proxy) serveStream(w http.ResponseWriter, r *http.Request, driveID, fileID, downloadName string) {
+	download := downloadName != ""
 	d, ok := p.Registry.Get(driveID)
 	if !ok {
 		if initFailure, unavailable := p.driveInitError(driveID); unavailable {
 			p.reportStreamResult(driveID, initFailure.err)
-			writeStreamError(w, initFailure.kind, initFailure.err)
+			writeStreamError(w, initFailure.kind, initFailure.err, download)
 			return
 		}
 		http.Error(w, errDriveNotFound.Error(), errDriveNotFound.Code)
@@ -349,16 +361,16 @@ func (p *Proxy) ServeStream(w http.ResponseWriter, r *http.Request, driveID, fil
 		} else {
 			p.reportStreamResult(driveID, nil)
 		}
-		writeStreamError(w, d.Kind(), err)
+		writeStreamError(w, d.Kind(), err, download)
 		return
 	}
-	forceRelay := p.allowForcedRelay.Load() && forceStreamRelay(r)
+	forceRelay := download || (p.allowForcedRelay.Load() && forceStreamRelay(r))
 	if clientRedirectSafe(link) && !forceRelay {
 		p.reportStreamResult(driveID, nil)
 		redirect(w, r, link)
 		return
 	}
-	if err := p.serve(w, r, link, forceRelay); err != nil {
+	if err := p.serve(w, r, link, forceRelay, downloadName); err != nil {
 		if errors.Is(err, context.Canceled) {
 			// Browser navigation and canceled range requests say nothing about
 			// provider health, so retain the previous observed state.
@@ -369,7 +381,7 @@ func (p *Proxy) ServeStream(w http.ResponseWriter, r *http.Request, driveID, fil
 			// unhealthy. Successful link resolution still proves connectivity.
 			p.reportStreamResult(driveID, nil)
 		}
-		writeStreamError(w, d.Kind(), err)
+		writeStreamError(w, d.Kind(), err, download)
 		return
 	}
 	p.reportStreamResult(driveID, nil)
@@ -417,15 +429,32 @@ func forceStreamRelay(r *http.Request) bool {
 	return r.URL.Query().Get("tripleScreenRelay") == "1"
 }
 
-func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, link *drives.StreamLink, forceRelay bool) error {
+func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, link *drives.StreamLink, forceRelay bool, downloadName string) error {
 	// 构造上游请求
 	u, err := url.Parse(link.URL)
 	if err != nil {
 		return fmt.Errorf("bad upstream url: %w", err)
 	}
 	if localPath, ok := localFilePath(u, link.URL); ok {
-		w.Header().Set("Cache-Control", "private, max-age=300")
-		http.ServeFile(w, r, localPath)
+		if downloadName == "" {
+			setStreamResponseHeaders(w.Header(), "")
+			http.ServeFile(w, r, localPath)
+			return nil
+		}
+		file, err := os.Open(localPath)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return os.ErrNotExist
+		}
+		setStreamResponseHeaders(w.Header(), downloadName)
+		http.ServeContent(w, r, downloadName, info.ModTime(), file)
 		return nil
 	}
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, u.String(), nil)
@@ -436,6 +465,11 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, link *drives.Strea
 	for k, vs := range link.Headers {
 		for _, v := range vs {
 			req.Header.Add(k, v)
+		}
+	}
+	if downloadName != "" && req.Header.Get("User-Agent") == "" {
+		if userAgent := r.UserAgent(); userAgent != "" {
+			req.Header.Set("User-Agent", userAgent)
 		}
 	}
 	// 透传 Range
@@ -452,7 +486,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, link *drives.Strea
 		return fmt.Errorf("request upstream: %w", err)
 	}
 	defer resp.Body.Close()
-	if link.PassThroughRedirects && isRedirectStatus(resp.StatusCode) {
+	if link.PassThroughRedirects && downloadName == "" && isRedirectStatus(resp.StatusCode) {
 		return relayUpstreamRedirect(w, resp)
 	}
 	if resp.StatusCode >= http.StatusBadRequest && resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
@@ -468,10 +502,21 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, link *drives.Strea
 			w.Header().Set(k, v)
 		}
 	}
-	w.Header().Set("Cache-Control", "private, max-age=300")
+	if downloadName == "" || (resp.StatusCode >= 200 && resp.StatusCode < 300) {
+		setStreamResponseHeaders(w.Header(), downloadName)
+	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
 	return nil
+}
+
+func setStreamResponseHeaders(headers http.Header, downloadName string) {
+	if downloadName == "" {
+		headers.Set("Cache-Control", "private, max-age=300")
+		return
+	}
+	headers.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": downloadName}))
+	headers.Set("X-Content-Type-Options", "nosniff")
 }
 
 func isRedirectStatus(status int) bool {
@@ -528,10 +573,14 @@ type streamErrorResponse struct {
 	Message string `json:"message"`
 }
 
-func writeStreamError(w http.ResponseWriter, driveKind string, err error) {
+func writeStreamError(w http.ResponseWriter, driveKind string, err error, download bool) {
 	code, category := classifyStreamError(err)
 	label := driveLabel(driveKind)
+	status := http.StatusBadGateway
 	message := label + "获取播放地址失败，请稍后重试或联系管理员。"
+	if download {
+		message = label + "下载失败，请稍后重试。"
+	}
 	switch category {
 	case "auth":
 		message = label + "登录或授权已失效，请联系管理员重新登录。"
@@ -539,12 +588,16 @@ func writeStreamError(w http.ResponseWriter, driveKind string, err error) {
 		message = label + "当前正在限流，请稍后重试。"
 	case "not_found":
 		message = label + "中的视频文件不存在或已失效，请联系管理员重新扫描。"
+		if download {
+			status = http.StatusNotFound
+			message = label + "中的媒体文件不存在或已失效，请重新扫描。"
+		}
 	case "unavailable":
 		message = label + "上游服务暂时不可用，请稍后重试。"
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusBadGateway)
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(streamErrorResponse{Code: code, Message: message})
 }
 

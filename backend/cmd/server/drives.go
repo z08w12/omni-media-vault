@@ -1022,13 +1022,11 @@ func (a *App) newDriveGenerationWorkers(drv drives.Drive) (*preview.Worker, *pre
 	previewCfg := preview.Config{}
 	if a.cfg != nil {
 		previewCfg = preview.Config{
-			FFmpegPath:      a.cfg.Preview.FFmpegPath,
-			FFprobePath:     a.cfg.Preview.FFprobePath,
-			FFmpegThreads:   a.cfg.Preview.FFmpegThreads,
-			DurationSeconds: a.cfg.Preview.DurationSeconds,
-			Width:           a.cfg.Preview.Width,
-			Segments:        a.cfg.Preview.Segments,
-			LocalDir:        a.cfg.Storage.LocalPreviewDir,
+			FFmpegPath:    a.cfg.Preview.FFmpegPath,
+			FFprobePath:   a.cfg.Preview.FFprobePath,
+			FFmpegThreads: a.cfg.Preview.FFmpegThreads,
+			Width:         a.cfg.Preview.Width,
+			LocalDir:      a.cfg.Storage.LocalPreviewDir,
 		}
 	}
 	gen := preview.New(previewCfg)
@@ -1988,4 +1986,3 @@ func (a *App) retireDriveRuntime(id string) {
 	delete(a.scriptCrawlers, id)
 	a.mu.Unlock()
 }
-

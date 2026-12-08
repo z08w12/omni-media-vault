@@ -256,7 +256,8 @@ func responseCompressionMiddleware(next http.Handler) http.Handler {
 }
 
 func isMediaRoute(requestPath string) bool {
-	return requestPath == "/p" || strings.HasPrefix(requestPath, "/p/")
+	return requestPath == "/p" || strings.HasPrefix(requestPath, "/p/") ||
+		(strings.HasPrefix(requestPath, "/admin/api/videos/") && strings.HasSuffix(requestPath, "/download"))
 }
 
 type thresholdCompressionWriter struct {

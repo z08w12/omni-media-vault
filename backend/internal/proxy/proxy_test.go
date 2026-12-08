@@ -103,6 +103,37 @@ func TestServeStreamCanDisableClientRequestedRelay(t *testing.T) {
 	}
 }
 
+func TestServeDownloadFollowsProviderRedirectWithRange(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/media" {
+			http.Redirect(w, r, "/file", http.StatusFound)
+			return
+		}
+		if r.Header.Get("Range") != "bytes=2-4" || r.UserAgent() != "download-browser" {
+			t.Errorf("unexpected upstream range or user agent: %v", r.Header)
+		}
+		w.Header().Set("Content-Range", "bytes 2-4/8")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, "cde")
+	}))
+	t.Cleanup(upstream.Close)
+	registry := NewRegistry()
+	registry.Set("source", &proxyFakeSimpleDrive{kind: "p115", url: upstream.URL + "/media", passThroughRedirects: true})
+	p := New(registry)
+	req := httptest.NewRequest(http.MethodGet, "/admin/api/videos/video/download", nil)
+	req.Header.Set("Range", "bytes=2-4")
+	req.Header.Set("User-Agent", "download-browser")
+	response := httptest.NewRecorder()
+	p.ServeDownload(response, req, "source", "file", "clip.mp4")
+	if response.Code != http.StatusPartialContent || response.Body.String() != "cde" {
+		t.Fatalf("download = %d %q", response.Code, response.Body.String())
+	}
+	if response.Header().Get("Content-Disposition") != "attachment; filename=clip.mp4" ||
+		response.Header().Get("Content-Range") != "bytes 2-4/8" || response.Header().Get("Location") != "" {
+		t.Fatalf("unexpected download headers: %v", response.Header())
+	}
+}
+
 func TestServeStreamReportsRecoveryAndCoalescesRepeatedSuccess(t *testing.T) {
 	reg := NewRegistry()
 	drv := &proxyResultDrive{

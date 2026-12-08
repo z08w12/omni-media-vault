@@ -217,6 +217,51 @@ export function parseConfig(source: string) {
   return { document, draft: draftFromDocument(document) };
 }
 
+const RETIRED_CONFIG_PATHS = [
+  ["drives"],
+  ["scanner", "interval_seconds"],
+  ["scanner", "max_depth"],
+  ["preview", "duration_seconds"],
+  ["preview", "segments"],
+  ["preview", "concurrency"],
+  ["generation", "media_concurrency"],
+  ["tags", "builtin_pack_enabled"],
+  ["telegram", "api_base_url"],
+  ["telegram", "api_files_root"],
+  ["telegram", "local_files_root"],
+] as const;
+
+export function removeRetiredConfigFields(source: string) {
+  let updated = source;
+  let document = configDocument(updated);
+  for (const [key, nestedKey] of RETIRED_CONFIG_PATHS) {
+    if (!isMap(document.contents)) break;
+    const root = document.contents as ParsedMap;
+    const rootPair = findPair(root, key);
+    if (!rootPair) continue;
+
+    let map = root;
+    let pair = rootPair;
+    if (nestedKey) {
+      if (!isMap(rootPair.value)) continue;
+      const section = rootPair.value as ParsedMap;
+      const nestedPair = findPair(section, nestedKey);
+      if (!nestedPair) continue;
+      if (section.items.length > 1) {
+        map = section;
+        pair = nestedPair;
+      }
+    }
+
+    const edit = isFlowMap(map) && map.items.length === 1
+      ? { start: requiredRange(map, key)[0], end: requiredRange(map, key)[1], text: "{}" }
+      : removeMapPair(updated, map, pair);
+    updated = applySourceEdits(updated, [edit]);
+    document = configDocument(updated);
+  }
+  return updated;
+}
+
 function requiredRange(node: RangedNode, description: string) {
   if (!node.range) {
     throw new Error(`无法定位 ${description} 在 config.yaml 中的位置`);
@@ -375,9 +420,10 @@ function removeMapPair(source: string, map: ParsedMap, pair: ParsedPair): Source
   }
 
   const keyRange = requiredRange(pair.key, "YAML 配置项");
+  const end = pairContentEnd(pair);
   return {
     start: lineStart(source, keyRange[0]),
-    end: lineEndIncludingBreak(source, pairContentEnd(pair)),
+    end: end === lineStart(source, end) ? end : lineEndIncludingBreak(source, end),
     text: "",
   };
 }

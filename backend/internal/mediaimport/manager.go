@@ -58,6 +58,7 @@ type Config struct {
 	UploadDir       string
 	FFprobePath     string
 	DiskReserve     int64
+	GetDiskReserve  func() int64
 	IdleTimeout     time.Duration
 	OnVideoUploaded func(*catalog.Video)
 	TelegramSource  FileSource
@@ -69,6 +70,7 @@ type Manager struct {
 	uploadDir       string
 	ffprobePath     string
 	diskReserve     int64
+	getDiskReserve  func() int64
 	idleTimeout     time.Duration
 	onVideoUploaded func(*catalog.Video)
 
@@ -130,6 +132,7 @@ func New(cfg Config) (*Manager, error) {
 		uploadDir:       cfg.UploadDir,
 		ffprobePath:     cfg.FFprobePath,
 		diskReserve:     cfg.DiskReserve,
+		getDiskReserve:  cfg.GetDiskReserve,
 		idleTimeout:     cfg.IdleTimeout,
 		onVideoUploaded: cfg.OnVideoUploaded,
 		policy:          policy,
@@ -560,7 +563,13 @@ func (m *Manager) ensureDiskSpace(nextWrite int64) error {
 	if err != nil {
 		return taskError("无法检查上传目录可用空间")
 	}
-	if available < m.diskReserve || nextWrite > available-m.diskReserve {
+	reserve := m.diskReserve
+	if m.getDiskReserve != nil {
+		if current := m.getDiskReserve(); current > 0 {
+			reserve = current
+		}
+	}
+	if available < reserve || nextWrite > available-reserve {
 		return taskError("磁盘空间不足，无法在保留配置的安全余量后继续下载")
 	}
 	return nil

@@ -66,10 +66,6 @@ future_section:
 	if err != nil {
 		t.Fatal(err)
 	}
-	// These fields are absent from the template and no longer affect behavior.
-	before.Scanner.IntervalSeconds = after.Scanner.IntervalSeconds
-	before.Scanner.MaxDepth = after.Scanner.MaxDepth
-	before.Preview.Segments = after.Preview.Segments
 	before.Proxy = after.Proxy // Omitted relay policy becomes explicitly enabled.
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("template migration changed an existing effective setting")

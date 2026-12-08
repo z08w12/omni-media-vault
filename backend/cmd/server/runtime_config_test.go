@@ -48,7 +48,7 @@ func TestConfigSavePersistsAndHotUpdatesRuntimeSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := manager.ReplaceYAML([]byte("nightly:\n  disabled: true\n  start_time: \"00:45\"\n  timezone: Asia/Shanghai\ntags:\n  builtin_pack_enabled: false\ngeneration:\n  preview_concurrency: 4\n  thumbnail_concurrency: 2\n  fingerprint_concurrency: 3\n"), version)
+	next, err := manager.ReplaceYAML([]byte("nightly:\n  disabled: true\n  start_time: \"00:45\"\n  timezone: Asia/Shanghai\ngeneration:\n  preview_concurrency: 4\n  thumbnail_concurrency: 2\n  fingerprint_concurrency: 3\n"), version)
 	if err != nil {
 		t.Fatalf("replace config: %v", err)
 	}

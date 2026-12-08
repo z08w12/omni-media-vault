@@ -714,6 +714,10 @@ export type AdminVideoList = {
   size: number;
 };
 
+export function mediaDownloadURL(id: string) {
+  return `${BASE}/videos/${encodeURIComponent(id)}/download`;
+}
+
 export type AdminVideoListParams = {
   driveId?: string;
   crawlerId?: string;
@@ -999,7 +1003,6 @@ export type ConfigSaveResult = {
     nightlyDisabled: boolean;
     nightlyStartTime: string;
     nightlyTimezone: string;
-    builtinTagsEnabled?: boolean;
     previewEnabled: boolean;
     previewConcurrency: number;
     thumbnailConcurrency: number;

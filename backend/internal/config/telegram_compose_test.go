@@ -24,15 +24,16 @@ func TestTelegramComposeResolvesNativeAndContainerStorage(t *testing.T) {
 	for _, tc := range []struct {
 		name, mounts, website, want string
 	}{
-		{"native bind", "      - /nzb/tg:/var/lib/telegram-bot-api\n", "", "/nzb/tg"},
-		{"native long bind", "      - type: bind\n        source: /nzb/tg\n        target: /var/lib/telegram-bot-api\n", "", "/nzb/tg"},
+		{"native bind", "      - '{host}/tg:/var/lib/telegram-bot-api'\n", "", "relative"},
+		{"native long bind", "      - type: bind\n        source: '{host}/tg'\n        target: /var/lib/telegram-bot-api\n", "", "relative"},
 		{"relative bind", "      - ./tg:/var/lib/telegram-bot-api\n", "", "relative"},
 		{"container volume", "      - telegram-cache:/var/lib/telegram-bot-api\n", "  video-site-91:\n    volumes:\n      - telegram-cache:/site/tg\n      - ./telegram.yml:/opt/site/telegram.yml:ro\n", "/site/tg"},
 		{"container bind", "      - /nzb/tg:/var/lib/telegram-bot-api\n", "  video-site-91:\n    volumes:\n      - /nzb/tg:/site/tg\n", "/site/tg"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			directory := t.TempDir()
-			filename := writeTelegramCompose(t, directory, tc.mounts, tc.website)
+			mounts := strings.ReplaceAll(tc.mounts, "{host}", filepath.ToSlash(directory))
+			filename := writeTelegramCompose(t, directory, mounts, tc.website)
 			got, err := readTelegramCompose(filename)
 			want := tc.want
 			if want == "relative" {
@@ -97,7 +98,7 @@ func TestTelegramComposeRejectsMissingAmbiguousAndUnsupportedMounts(t *testing.T
 
 func TestTelegramDeploymentFollowsComposeAfterRestartAndStaysOutOfPanelSettings(t *testing.T) {
 	directory := t.TempDir()
-	compose := writeTelegramCompose(t, directory, "      - /old/tg:/var/lib/telegram-bot-api\n", "")
+	compose := writeTelegramCompose(t, directory, "      - ./old/tg:/var/lib/telegram-bot-api\n", "")
 	configPath := filepath.Join(directory, "config.yaml")
 	if err := os.WriteFile(configPath, []byte("telegram: {bot_token: '123:test', api_base_url: 'http://old-api:9999'}\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -107,7 +108,7 @@ func TestTelegramDeploymentFollowsComposeAfterRestartAndStaysOutOfPanelSettings(
 		t.Fatalf("initial deployment: %v", err)
 	}
 	initial := m.TelegramSettings()
-	if initial.LocalFilesRoot != "/old/tg" || initial.APIBaseURL != "http://127.0.0.1:7878" {
+	if initial.LocalFilesRoot != filepath.Join(directory, "old", "tg") || initial.APIBaseURL != "http://127.0.0.1:7878" {
 		t.Fatalf("initial deployment = %+v", initial)
 	}
 	if changed, err := m.SyncTemplate(); err != nil || !changed {
@@ -116,7 +117,7 @@ func TestTelegramDeploymentFollowsComposeAfterRestartAndStaysOutOfPanelSettings(
 	if data, _, err := m.ReadYAML(); err != nil || strings.Contains(string(data), "api_base_url") {
 		t.Fatalf("old endpoint remains in panel YAML: %v", err)
 	}
-	writeTelegramCompose(t, directory, "      - /nzb/tg:/var/lib/telegram-bot-api\n", "")
+	writeTelegramCompose(t, directory, "      - ./new/tg:/var/lib/telegram-bot-api\n", "")
 	data, err := os.ReadFile(compose)
 	if err != nil {
 		t.Fatal(err)
@@ -135,12 +136,12 @@ func TestTelegramDeploymentFollowsComposeAfterRestartAndStaysOutOfPanelSettings(
 		t.Fatal(err)
 	}
 	cfg := restarted.TelegramSettings()
-	if cfg.APIFilesRoot != telegramDataMount || cfg.LocalFilesRoot != "/nzb/tg" || cfg.APIBaseURL != "http://127.0.0.1:8888" || cfg.BotToken != "123:new" {
+	if cfg.APIFilesRoot != telegramDataMount || cfg.LocalFilesRoot != filepath.Join(directory, "new", "tg") || cfg.APIBaseURL != "http://127.0.0.1:8888" || cfg.BotToken != "123:new" {
 		t.Fatalf("restarted settings = %+v", cfg)
 	}
 	for _, encode := range []func(any) ([]byte, error){json.Marshal, yaml.Marshal} {
 		data, err := encode(cfg)
-		if err != nil || strings.Contains(string(data), "/nzb/tg") || strings.Contains(string(data), telegramDataMount) {
+		if err != nil || strings.Contains(string(data), "localFilesRoot") || strings.Contains(string(data), "local_files_root") || strings.Contains(string(data), telegramDataMount) {
 			t.Fatalf("runtime storage exposed: %s %v", data, err)
 		}
 	}

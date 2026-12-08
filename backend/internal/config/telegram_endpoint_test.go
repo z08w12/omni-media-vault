@@ -71,9 +71,9 @@ func writeEndpointCompose(t *testing.T, environment, ports, extra string, inDock
 	t.Helper()
 	filename := filepath.Join(t.TempDir(), "telegram.yml")
 	document := "services:\n  telegram-bot-api:\n    environment: " + environment + "\n    ports: " + ports + "\n" + extra +
-		"    volumes: ['/data/tg:/var/lib/telegram-bot-api']\n"
+		"    volumes: ['./data/tg:/var/lib/telegram-bot-api']\n"
 	if inDocker {
-		document += "  video-site-91:\n    volumes: ['/data/tg:/var/lib/telegram-bot-api']\n"
+		document += "  video-site-91:\n    volumes: ['./data/tg:/var/lib/telegram-bot-api']\n"
 	}
 	if err := os.WriteFile(filename, []byte(document), 0600); err != nil {
 		t.Fatal(err)

@@ -44,15 +44,8 @@ func TestReplaceFilePreservesHardLinkedBackupSnapshot(t *testing.T) {
 	}
 }
 
-func TestNewDefaultsToThreeSecondTeaserSegments(t *testing.T) {
-	gen := New(Config{})
-	if gen.cfg.DurationSeconds != 3 {
-		t.Fatalf("DurationSeconds = %d, want 3", gen.cfg.DurationSeconds)
-	}
-}
-
 func TestMediumVideoPreviewPlanUsesFourThreeSecondSegments(t *testing.T) {
-	plan := buildTeaserPlan(Config{DurationSeconds: 3, Segments: 3}, 300)
+	plan := buildTeaserPlan(300)
 	if len(plan.starts) != 4 {
 		t.Fatalf("segments = %d, want 4", len(plan.starts))
 	}
@@ -68,7 +61,7 @@ func TestMediumVideoPreviewPlanUsesFourThreeSecondSegments(t *testing.T) {
 }
 
 func TestLongVideoPreviewPlanUsesFourThreeSecondSegments(t *testing.T) {
-	plan := buildTeaserPlan(Config{DurationSeconds: 15, Segments: 3}, 601)
+	plan := buildTeaserPlan(601)
 	if len(plan.starts) != 4 {
 		t.Fatalf("segments = %d, want 4", len(plan.starts))
 	}
@@ -84,7 +77,7 @@ func TestLongVideoPreviewPlanUsesFourThreeSecondSegments(t *testing.T) {
 }
 
 func TestShortVideoPreviewPlanUsesUpToThreeThreeSecondSegments(t *testing.T) {
-	plan := buildTeaserPlan(Config{DurationSeconds: 15, Segments: 3}, 20)
+	plan := buildTeaserPlan(20)
 	if len(plan.starts) != 3 {
 		t.Fatalf("segments = %d, want 3", len(plan.starts))
 	}
@@ -100,7 +93,7 @@ func TestShortVideoPreviewPlanUsesUpToThreeThreeSecondSegments(t *testing.T) {
 }
 
 func TestShortVideoPreviewPlanDropsSegmentsThatDoNotFit(t *testing.T) {
-	plan := buildTeaserPlan(Config{DurationSeconds: 15, Segments: 3}, 8)
+	plan := buildTeaserPlan(8)
 	if len(plan.starts) != 2 {
 		t.Fatalf("segments = %d, want 2", len(plan.starts))
 	}
@@ -116,7 +109,7 @@ func TestShortVideoPreviewPlanDropsSegmentsThatDoNotFit(t *testing.T) {
 }
 
 func TestTinyVideoPreviewPlanUsesWholeVideoAsSingleSegment(t *testing.T) {
-	plan := buildTeaserPlan(Config{DurationSeconds: 15, Segments: 3}, 2.5)
+	plan := buildTeaserPlan(2.5)
 	if len(plan.starts) != 1 {
 		t.Fatalf("segments = %d, want 1", len(plan.starts))
 	}

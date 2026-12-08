@@ -14,6 +14,7 @@ import (
 	"github.com/video-site/backend/internal/config"
 	"github.com/video-site/backend/internal/cookiemanager"
 	"github.com/video-site/backend/internal/mediaimport"
+	"github.com/video-site/backend/internal/proxy"
 	"github.com/video-site/backend/internal/scanjob"
 	"github.com/video-site/backend/internal/telegram"
 	"github.com/video-site/backend/internal/transcode"
@@ -48,6 +49,7 @@ type AdminServer struct {
 	Telegram        *telegram.Integration
 	Imports         *mediaimport.Manager
 	Catalog         *catalog.Catalog
+	MediaProxy      *proxy.Proxy
 	Auth            *auth.Authenticator
 	Backups         *backup.Manager
 	BackupTransfers *backuptransfer.Manager
@@ -227,6 +229,8 @@ func (a *AdminServer) Register(r chi.Router) {
 			// 视频
 			r.Get("/videos", a.handleAdminListVideos)
 			r.Get("/videos/stats", a.handleVideoStats)
+			r.Get("/videos/{id}/download", a.handleDownloadMedia)
+			r.Head("/videos/{id}/download", a.handleDownloadMedia)
 			r.Put("/videos/{id}", a.handleUpdateVideo)
 			r.Post("/videos/batch-tags", a.handleBatchUpdateVideoTags)
 			r.Delete("/videos/{id}", a.handleDeleteVideo)

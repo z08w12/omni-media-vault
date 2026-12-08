@@ -476,7 +476,7 @@ export function TelegramSettingsSection({
                   }
                 />
               </label>
-              <label>
+              <label title="保存后对普通直链下载和 Telegram 转存立即生效">
                 预留空间阈值（GiB）
                 <input
                   type="number"

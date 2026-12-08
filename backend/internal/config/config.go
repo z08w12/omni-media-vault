@@ -18,7 +18,6 @@ const (
 	DefaultNightlyDisabled       = false
 	DefaultNightlyStartTime      = "01:00"
 	DefaultNightlyTimezone       = schedule.DefaultTimezone
-	DefaultBuiltinTagsEnabled    = false
 	DefaultGenerationConcurrency = 1
 	MaxGenerationConcurrency     = 5
 )
@@ -40,7 +39,6 @@ type Config struct {
 	Generation   Generation   `yaml:"generation"`
 	Proxy        Proxy        `yaml:"proxy"`
 	Nightly      Nightly      `yaml:"nightly"`
-	Tags         Tags         `yaml:"tags"`
 	RemoteUpload RemoteUpload `yaml:"remote_upload"`
 	// Telegram configuration is persisted in YAML and applied without restarting.
 	Telegram Telegram `yaml:"telegram"`
@@ -195,11 +193,6 @@ func ResolveLoggingPaths(logging Logging, baseDir string) (Logging, error) {
 }
 
 type Scanner struct {
-	// IntervalSeconds 已废弃。旧版每天 02:00–07:00 窗口内按这个间隔重复扫盘；
-	// 新版统一由 nightly 调度器调度，此字段被忽略，保留仅为兼容旧 yaml。
-	IntervalSeconds int `yaml:"interval_seconds"`
-	// MaxDepth 已废弃。扫描会递归到叶子目录；字段仅用于兼容旧 yaml。
-	MaxDepth        int      `yaml:"max_depth"`
 	VideoExtensions []string `yaml:"video_extensions"`
 }
 
@@ -211,13 +204,11 @@ type Generation struct {
 }
 
 type Preview struct {
-	Enabled         bool   `yaml:"enabled"`
-	FFmpegPath      string `yaml:"ffmpeg_path"`
-	FFprobePath     string `yaml:"ffprobe_path"`
-	FFmpegThreads   int    `yaml:"ffmpeg_threads"`
-	DurationSeconds int    `yaml:"duration_seconds"`
-	Width           int    `yaml:"width"`
-	Segments        int    `yaml:"segments"`
+	Enabled       bool   `yaml:"enabled"`
+	FFmpegPath    string `yaml:"ffmpeg_path"`
+	FFprobePath   string `yaml:"ffprobe_path"`
+	FFmpegThreads int    `yaml:"ffmpeg_threads"`
+	Width         int    `yaml:"width"`
 }
 
 type Proxy struct {
@@ -247,15 +238,6 @@ type Nightly struct {
 	Timezone string `yaml:"timezone,omitempty"`
 	// CronHour 仅用于读取旧版配置。启动迁移会把它转换为 start_time。
 	CronHour int `yaml:"cron_hour,omitempty"`
-}
-
-// Tags controls the built-in tag catalog (deprecated).
-type Tags struct {
-	BuiltinPackEnabled *bool `yaml:"builtin_pack_enabled,omitempty"`
-}
-
-func (t Tags) IsBuiltinPackEnabled() bool {
-	return false
 }
 
 func NormalizeNightlyStartTime(value string) (string, error) {
@@ -354,9 +336,6 @@ func (c *Config) applyDefaults() error {
 	if c.Logging.MaxTotalSizeMB < c.Logging.MaxFileSizeMB || c.Logging.MaxTotalSizeMB > 10240 {
 		return errors.New("logging.max_total_size_mb must be at least max_file_size_mb and no more than 10240")
 	}
-	if c.Scanner.MaxDepth == 0 {
-		c.Scanner.MaxDepth = 5
-	}
 	if len(c.Scanner.VideoExtensions) == 0 {
 		c.Scanner.VideoExtensions = append([]string{}, defaultVideoExtensions...)
 	} else if isLegacyDefaultVideoExtensions(c.Scanner.VideoExtensions) {
@@ -389,14 +368,8 @@ func (c *Config) applyDefaults() error {
 	if c.Preview.FFprobePath == "" {
 		c.Preview.FFprobePath = "ffprobe"
 	}
-	if c.Preview.DurationSeconds != 3 {
-		c.Preview.DurationSeconds = 3
-	}
 	if c.Preview.Width == 0 {
 		c.Preview.Width = 480
-	}
-	if c.Preview.Segments == 0 {
-		c.Preview.Segments = 3
 	}
 	if c.Nightly.CronHour <= 0 || c.Nightly.CronHour > 23 {
 		c.Nightly.CronHour = 1
@@ -418,10 +391,6 @@ func (c *Config) applyDefaults() error {
 			return fmt.Errorf("nightly.timezone: %w", err)
 		}
 		c.Nightly.Timezone = timezone
-	}
-	if c.Tags.BuiltinPackEnabled == nil {
-		enabled := false
-		c.Tags.BuiltinPackEnabled = &enabled
 	}
 	if c.RemoteUpload.DiskReserveBytes <= 0 {
 		c.RemoteUpload.DiskReserveBytes = 1 << 30

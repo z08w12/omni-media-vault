@@ -34,10 +34,8 @@ future_section:
   keep_me: true
 `)
 	start := "04:25"
-	builtinTagsEnabled := false
 	changed, err := manager.MigrateLegacyRuntimeSettings(LegacyRuntimeSettings{
-		NightlyStartTime:   &start,
-		BuiltinTagsEnabled: &builtinTagsEnabled,
+		NightlyStartTime: &start,
 	})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -76,10 +74,8 @@ future_section:
 func TestManagerYAMLValuesWinOverLegacySQLiteValues(t *testing.T) {
 	manager, path := newManagerForTest(t, "nightly:\n  start_time: \"02:10\"\n  cron_hour: 7\ntags:\n  builtin_pack_enabled: true\n")
 	start := "22:45"
-	builtinTagsEnabled := false
 	_, err := manager.MigrateLegacyRuntimeSettings(LegacyRuntimeSettings{
-		NightlyStartTime:   &start,
-		BuiltinTagsEnabled: &builtinTagsEnabled,
+		NightlyStartTime: &start,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -174,14 +170,18 @@ func TestManagerReloadPublishesExternalValidChangeAndKeepsLastGoodOnError(t *tes
 }
 
 func TestRestartRequiredComparisonIgnoresOnlyLivePaths(t *testing.T) {
-	before := []byte("nightly:\n  start_time: \"01:00\"\nfuture:\n  value: one\n")
-	liveOnly := []byte("nightly:\n  disabled: true\n  start_time: \"03:15\"\n  timezone: Asia/Shanghai\ntags:\n  builtin_pack_enabled: false\ngeneration:\n  thumbnail_concurrency: 2\n  preview_concurrency: 4\n  fingerprint_concurrency: 3\nfuture:\n  value: one\n")
+	before := []byte("nightly:\n  start_time: \"01:00\"\npreview: {segments: 8}\nremote_upload: {disk_reserve_bytes: 100, idle_timeout_seconds: 120}\nfuture:\n  value: one\n")
+	liveOnly := []byte("nightly:\n  disabled: true\n  start_time: \"03:15\"\n  timezone: Asia/Shanghai\nremote_upload: {disk_reserve_bytes: 200, idle_timeout_seconds: 120}\ngeneration:\n  thumbnail_concurrency: 2\n  preview_concurrency: 4\n  fingerprint_concurrency: 3\nfuture:\n  value: one\n")
 	if hasRestartRequiredChange(before, liveOnly) {
 		t.Fatal("live-only values were reported as restart-required")
 	}
 	nonLive := []byte("nightly:\n  start_time: \"03:15\"\nfuture:\n  value: two\n")
 	if !hasRestartRequiredChange(before, nonLive) {
 		t.Fatal("unknown non-live value should require restart")
+	}
+	idleTimeoutChanged := []byte(strings.Replace(string(before), "idle_timeout_seconds: 120", "idle_timeout_seconds: 240", 1))
+	if !hasRestartRequiredChange(before, idleTimeoutChanged) {
+		t.Fatal("download idle timeout change should require restart")
 	}
 }
 
@@ -227,10 +227,15 @@ func TestManagerRemovesRetiredGenerationLimitsAndPreservesIndependentLimits(t *t
   timezone: Asia/Shanghai
 tags:
   builtin_pack_enabled: true
+scanner:
+  interval_seconds: 300
+  max_depth: 8
 preview:
   # keep ffmpeg settings
   ffmpeg_path: /usr/bin/ffmpeg
   concurrency: 5
+  duration_seconds: 4
+  segments: 9
 generation:
   media_concurrency: 4
   thumbnail_concurrency: 2
@@ -250,11 +255,10 @@ generation:
 	if err := yaml.Unmarshal(data, &document); err != nil {
 		t.Fatal(err)
 	}
-	if _, exists := document["preview"]["concurrency"]; exists {
-		t.Fatal("retained obsolete per-drive limit")
-	}
-	if _, exists := document["generation"]["media_concurrency"]; exists {
-		t.Fatal("retained obsolete combined limit")
+	for _, field := range retiredConfigFields {
+		if _, exists := document[field.section][field.key]; exists {
+			t.Errorf("retained obsolete %s.%s", field.section, field.key)
+		}
 	}
 	if document["generation"]["future_option"] != "keep" || !strings.Contains(string(data), "# keep ffmpeg settings") {
 		t.Fatal("discarded unrelated config")
