@@ -635,3 +635,36 @@ test("detail player mobile brightness gesture only filters the video surface", (
     /\.art-video-player\.art-fullscreen \.video-player__art-gesture-hud,[\s\S]*\.art-video-player\.art-manual-orientation \.video-player__art-gesture-hud\s*\{[^}]*position:\s*fixed/s
   );
 });
+
+test("detail player commits progress bar drag seeks once on release with snap-back lock", () => {
+  const start = playerSource.indexOf("function bindSmoothProgressSeek");
+  const end = playerSource.indexOf("function bindProgressPreview", start);
+  assert.ok(start >= 0 && end > start);
+  const block = playerSource.slice(start, end);
+
+  assert.match(playerSource, /const unbindSmoothProgressSeek = bindSmoothProgressSeek\(art, video\)/);
+  assert.match(playerSource, /unbindSmoothProgressSeek\(\)/);
+  assert.match(block, /barEl\.addEventListener\("mousedown", handleMouseDown, true\)/);
+  assert.match(block, /barEl\.addEventListener\("touchstart", handleTouchStart, \{[\s\S]*capture:\s*true/);
+  assert.match(block, /barEl\.addEventListener\("touchmove", handleTouchMove, \{[\s\S]*capture:\s*true/);
+  assert.match(block, /let pendingSeekTarget: number \| null = null/);
+  assert.match(block, /art\.on\("video:seeked", clearPendingSeek\)/);
+
+  const previewStart = block.indexOf("function previewDragAt");
+  const commitStart = block.indexOf("function commitDragSeek");
+  const detachStart = block.indexOf("function detachMouseListeners");
+  assert.ok(previewStart >= 0 && commitStart > previewStart && detachStart > commitStart);
+  assert.doesNotMatch(block.slice(previewStart, commitStart), /art\.seek\s*=/);
+  assert.match(block.slice(commitStart, detachStart), /art\.seek = target/);
+});
+
+test("detail player keeps seek preview video mounted, pauses during seek, and uses smart preload & VOD HLS", () => {
+  assert.match(playerSource, /const \[previewMounted, setPreviewMounted\] = useState\(false\)/);
+  assert.match(playerSource, /video-player__seek-preview--hidden/);
+  assert.match(detailCss, /\.video-player__seek-preview--hidden\s*\{[^}]*opacity:\s*0;[^}]*visibility:\s*hidden;/s);
+  assert.match(playerSource, /if \(mainSeekingRef\.current\) return;/);
+  assert.match(playerSource, /preload:\s*resolvePreferredVideoPreload\(\)/);
+  assert.match(playerSource, /function resolvePreferredVideoPreload\(\)/);
+  assert.match(playerSource, /conn\?\.saveData[\s\S]*return "metadata"[\s\S]*return "auto"/);
+  assert.match(playerSource, /lowLatencyMode:\s*false[\s\S]*startFragPrefetch:\s*true/);
+});

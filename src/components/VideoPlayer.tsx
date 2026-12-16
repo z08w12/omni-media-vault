@@ -230,6 +230,10 @@ export function VideoPlayer({
   const [playerError, setPlayerError] = useState<PlayerError | null>(null);
   const [gestureHud, setGestureHud] = useState<GestureHud | null>(null);
   const [previewHover, setPreviewHover] = useState<PreviewHover | null>(null);
+  const [previewMounted, setPreviewMounted] = useState(false);
+  const lastPreviewHoverRef = useRef<PreviewHover | null>(null);
+  const mainSeekingRef = useRef(false);
+  const lastPreviewSyncAtRef = useRef(0);
   const gestureHudTimerRef = useRef<number | null>(null);
 
   const isTranscoding =
@@ -248,6 +252,7 @@ export function VideoPlayer({
     if (!mount || isTranscoding) return;
 
     playedRef.current = false;
+    mainSeekingRef.current = false;
     setPlayerError(null);
     setPreviewHover(null);
 
@@ -265,11 +270,20 @@ export function VideoPlayer({
       onFastChange: noop,
       onError: setPlayerError,
       onPreviewHover: setPreviewHover,
+      onSeekingChange: (seeking) => {
+        mainSeekingRef.current = seeking;
+      },
       onGestureHud: showGestureHud,
     });
 
     return cleanupPlayer;
   }, [id, isTranscoding, poster, preferTypedMp4SourceOnIOS, retryNonce, src, title]);
+
+  useEffect(() => {
+    setPreviewMounted(false);
+    lastPreviewHoverRef.current = null;
+    lastPreviewSyncAtRef.current = 0;
+  }, [previewSrc]);
 
   useEffect(() => {
     return () => {
@@ -281,8 +295,16 @@ export function VideoPlayer({
 
   useEffect(() => {
     if (!previewSrc || !previewHover) return;
+    lastPreviewHoverRef.current = previewHover;
+    if (!previewMounted) {
+      setPreviewMounted(true);
+    }
+    if (mainSeekingRef.current) return;
+    const now = performance.now();
+    if (now - lastPreviewSyncAtRef.current < 80) return;
+    lastPreviewSyncAtRef.current = now;
     syncPreviewVideo(previewVideoRef.current, previewHover.ratio);
-  }, [previewHover, previewSrc]);
+  }, [previewHover, previewMounted, previewSrc]);
 
   function showGestureHud(label: string, duration = 700) {
     if (gestureHudTimerRef.current !== null) {
@@ -311,8 +333,9 @@ export function VideoPlayer({
     }
   }
 
-  const previewStyle = previewHover
-    ? ({ left: `${previewHover.x}px` } as CSSProperties)
+  const displayPreviewHover = previewHover ?? lastPreviewHoverRef.current;
+  const previewStyle = displayPreviewHover
+    ? ({ left: `${displayPreviewHover.x}px` } as CSSProperties)
     : undefined;
 
   return (
@@ -378,9 +401,13 @@ export function VideoPlayer({
         </div>
       )}
 
-      {previewSrc && previewHover && (
+      {previewSrc && previewMounted && (
         <div
-          className="video-player__seek-preview"
+          className={
+            previewHover
+              ? "video-player__seek-preview"
+              : "video-player__seek-preview video-player__seek-preview--hidden"
+          }
           style={previewStyle}
           aria-hidden="true"
         >
@@ -391,11 +418,14 @@ export function VideoPlayer({
             muted
             playsInline
             preload="metadata"
-            onLoadedMetadata={() =>
-              syncPreviewVideo(previewVideoRef.current, previewHover.ratio)
-            }
+            onLoadedMetadata={() => {
+              const active = previewHover ?? lastPreviewHoverRef.current;
+              if (active && !mainSeekingRef.current) {
+                syncPreviewVideo(previewVideoRef.current, active.ratio);
+              }
+            }}
           />
-          <span>{formatClock(previewHover.time)}</span>
+          <span>{formatClock(displayPreviewHover?.time ?? 0)}</span>
         </div>
       )}
 
@@ -467,6 +497,7 @@ function mountArtPlayer({
   onFastChange,
   onError,
   onPreviewHover,
+  onSeekingChange,
   onGestureHud,
 }: {
   id?: string;
@@ -482,6 +513,7 @@ function mountArtPlayer({
   onFastChange: (active: boolean) => void;
   onError: (error: PlayerError | null) => void;
   onPreviewHover: (hover: PreviewHover | null) => void;
+  onSeekingChange: (seeking: boolean) => void;
   onGestureHud: (label: string, duration?: number) => void;
 }) {
   const cachedSession = id ? playbackSessionCache.get(id) : undefined;
@@ -545,7 +577,7 @@ function mountArtPlayer({
       [TYPED_MP4_SOURCE_TYPE]: loadTypedMp4Source,
     },
     moreVideoAttr: {
-      preload: "metadata",
+      preload: resolvePreferredVideoPreload(),
       playsInline: true,
     },
     settings: createPlayerSettings(subtitleState, requestSubtitles),
@@ -704,6 +736,7 @@ function mountArtPlayer({
     mount,
     onPreviewHover
   );
+  const unbindSmoothProgressSeek = bindSmoothProgressSeek(art, video);
   const unbindKeyboardHotkeys = bindPlayerKeyboardHotkeys(art);
   const unbindMobileFullscreenControlAutoHide =
     bindMobileFullscreenControlAutoHide(art);
@@ -748,6 +781,14 @@ function mountArtPlayer({
     }
   }
 
+  function handleSeekingStart() {
+    onSeekingChange(true);
+  }
+
+  function handleSeekingEnd() {
+    onSeekingChange(false);
+  }
+
   mount.addEventListener("contextmenu", preventContextMenu);
 
   art.on("video:loadstart", handleLoadStart);
@@ -756,9 +797,14 @@ function mountArtPlayer({
   art.on("video:canplay", handleReady);
   art.on("video:canplay", tryRestoreSession);
   art.on("video:playing", handleReady);
+  art.on("video:playing", handleSeekingEnd);
+  art.on("video:seeking", handleSeekingStart);
+  art.on("video:seeked", handleSeekingEnd);
+  art.on("video:emptied", handleSeekingEnd);
   art.on("video:timeupdate", recordCurrentPlaybackState);
   art.on("video:ratechange", recordCurrentPlaybackState);
   art.on("video:error", handleVideoError);
+  art.on("video:error", handleSeekingEnd);
   art.on("error", handleVideoError);
   art.on("video:play", handlePlay);
   art.on("video:pause", resetFastRate);
@@ -785,6 +831,7 @@ function mountArtPlayer({
     unbindBrightness();
     unbindFastRate();
     unbindMobileGestures();
+    unbindSmoothProgressSeek();
     unbindProgressPreview();
     unbindKeyboardHotkeys();
     unbindMobileFullscreenControlAutoHide();
@@ -801,9 +848,14 @@ function mountArtPlayer({
     art.off("video:canplay", handleReady);
     art.off("video:canplay", tryRestoreSession);
     art.off("video:playing", handleReady);
+    art.off("video:playing", handleSeekingEnd);
+    art.off("video:seeking", handleSeekingStart);
+    art.off("video:seeked", handleSeekingEnd);
+    art.off("video:emptied", handleSeekingEnd);
     art.off("video:timeupdate", recordCurrentPlaybackState);
     art.off("video:ratechange", recordCurrentPlaybackState);
     art.off("video:error", handleVideoError);
+    art.off("video:error", handleSeekingEnd);
     art.off("error", handleVideoError);
     art.off("video:play", handlePlay);
     art.off("video:pause", resetFastRate);
@@ -2157,7 +2209,9 @@ function loadHlsSourceWith(
   if (HlsCtor.isSupported()) {
     const hls = new HlsCtor({
       enableWorker: true,
-      lowLatencyMode: true,
+      lowLatencyMode: false,
+      startFragPrefetch: true,
+      maxBufferLength: 30,
       backBufferLength: 90,
     });
 
@@ -2532,6 +2586,230 @@ function bindMobilePlayerGestures(
   };
 }
 
+function resolvePreferredVideoPreload(): "auto" | "metadata" {
+  const nav =
+    typeof navigator !== "undefined"
+      ? (navigator as Navigator & {
+          connection?: { saveData?: boolean; effectiveType?: string };
+        })
+      : undefined;
+  const conn = nav?.connection;
+  if (
+    conn?.saveData ||
+    conn?.effectiveType === "slow-2g" ||
+    conn?.effectiveType === "2g"
+  ) {
+    return "metadata";
+  }
+  return "auto";
+}
+
+function bindSmoothProgressSeek(art: Artplayer, video: HTMLVideoElement) {
+  const progressEl =
+    art.template.$progress ?? art.query<HTMLElement>(".art-progress");
+  if (!progressEl) return noop;
+  const barEl = progressEl;
+
+  let draggingTarget: number | null = null;
+  let pendingSeekTarget: number | null = null;
+  let pendingSeekTimer: number | null = null;
+  let suppressProgressClick = false;
+  let mouseDragging = false;
+  let touchDragging = false;
+
+  function clearPendingSeekTimer() {
+    if (pendingSeekTimer !== null) {
+      window.clearTimeout(pendingSeekTimer);
+      pendingSeekTimer = null;
+    }
+  }
+
+  function clearPendingSeek() {
+    clearPendingSeekTimer();
+    pendingSeekTarget = null;
+  }
+
+  function lockPendingSeek(target: number) {
+    clearPendingSeekTimer();
+    pendingSeekTarget = target;
+    pendingSeekTimer = window.setTimeout(() => {
+      pendingSeekTimer = null;
+      pendingSeekTarget = null;
+    }, 2_000);
+  }
+
+  function ratioFromClientPoint(clientX: number, clientY: number) {
+    const rect = barEl.getBoundingClientRect();
+    const rotated =
+      art.template.$player.classList.contains(MANUAL_ORIENTATION_CLASS) ||
+      art.isRotate;
+    if (rotated) {
+      return clamp((clientY - rect.top) / Math.max(1, rect.height), 0, 1);
+    }
+    return clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+  }
+
+  function previewDragAt(
+    clientX: number,
+    clientY: number,
+    event: MouseEvent | TouchEvent,
+    emitHover: boolean
+  ) {
+    const duration = video.duration;
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    const ratio = ratioFromClientPoint(clientX, clientY);
+    draggingTarget = clamp(ratio * duration, 0, duration);
+    art.emit("setBar", "played", ratio, event);
+    if (emitHover) {
+      art.emit("setBar", "hover", ratio, event);
+    }
+  }
+
+  function commitDragSeek() {
+    if (draggingTarget === null) return;
+    const duration = video.duration;
+    const target =
+      Number.isFinite(duration) && duration > 0
+        ? clamp(draggingTarget, 0, duration)
+        : draggingTarget;
+    draggingTarget = null;
+    lockPendingSeek(target);
+    if (Number.isFinite(duration) && duration > 0) {
+      art.emit("setBar", "played", target / duration);
+    }
+    art.seek = target;
+  }
+
+  function detachMouseListeners() {
+    window.removeEventListener("mousemove", handleMouseMove);
+    window.removeEventListener("mouseup", handleMouseUp);
+    window.removeEventListener("blur", handleMouseBlur);
+  }
+
+  function handleMouseDown(event: MouseEvent) {
+    if (event.button !== 0 || art.isLock) return;
+    const duration = video.duration;
+    if (!Number.isFinite(duration) || duration <= 0) return;
+
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    mouseDragging = true;
+    suppressProgressClick = false;
+    previewDragAt(event.clientX, event.clientY, event, true);
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    window.addEventListener("blur", handleMouseBlur);
+  }
+
+  function handleMouseMove(event: MouseEvent) {
+    if (!mouseDragging) return;
+    event.preventDefault();
+    previewDragAt(event.clientX, event.clientY, event, true);
+  }
+
+  function finishMouseDrag() {
+    if (!mouseDragging) return;
+    mouseDragging = false;
+    detachMouseListeners();
+    suppressProgressClick = true;
+    window.setTimeout(() => {
+      suppressProgressClick = false;
+    }, 0);
+    commitDragSeek();
+  }
+
+  function handleMouseUp() {
+    finishMouseDrag();
+  }
+
+  function handleMouseBlur() {
+    finishMouseDrag();
+  }
+
+  function handleProgressClick(event: MouseEvent) {
+    if (!suppressProgressClick) return;
+    suppressProgressClick = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+
+  function handleTouchStart(event: TouchEvent) {
+    if (event.touches.length !== 1 || art.isLock) return;
+    const duration = video.duration;
+    if (!Number.isFinite(duration) || duration <= 0) return;
+
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    touchDragging = true;
+    const touch = event.touches[0];
+    previewDragAt(touch.clientX, touch.clientY, event, false);
+  }
+
+  function handleTouchMove(event: TouchEvent) {
+    if (!touchDragging || event.touches.length !== 1) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const touch = event.touches[0];
+    previewDragAt(touch.clientX, touch.clientY, event, false);
+  }
+
+  function handleTouchEnd(event: TouchEvent) {
+    if (!touchDragging) return;
+    event.stopImmediatePropagation();
+    touchDragging = false;
+    commitDragSeek();
+  }
+
+  function handleTouchCancel(event: TouchEvent) {
+    if (!touchDragging) return;
+    event.stopImmediatePropagation();
+    touchDragging = false;
+    draggingTarget = null;
+  }
+
+  function handleTimeUpdate() {
+    const activeTarget = draggingTarget ?? pendingSeekTarget;
+    if (activeTarget === null) return;
+    const duration = video.duration;
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    art.emit("setBar", "played", clamp(activeTarget / duration, 0, 1));
+  }
+
+  barEl.addEventListener("mousedown", handleMouseDown, true);
+  barEl.addEventListener("click", handleProgressClick, true);
+  barEl.addEventListener("touchstart", handleTouchStart, {
+    capture: true,
+    passive: false,
+  });
+  barEl.addEventListener("touchmove", handleTouchMove, {
+    capture: true,
+    passive: false,
+  });
+  barEl.addEventListener("touchend", handleTouchEnd, { capture: true });
+  barEl.addEventListener("touchcancel", handleTouchCancel, { capture: true });
+  art.on("video:timeupdate", handleTimeUpdate);
+  art.on("video:seeked", clearPendingSeek);
+  art.on("video:emptied", clearPendingSeek);
+
+  return () => {
+    mouseDragging = false;
+    touchDragging = false;
+    draggingTarget = null;
+    suppressProgressClick = false;
+    clearPendingSeek();
+    detachMouseListeners();
+    barEl.removeEventListener("mousedown", handleMouseDown, true);
+    barEl.removeEventListener("click", handleProgressClick, true);
+    barEl.removeEventListener("touchstart", handleTouchStart, true);
+    barEl.removeEventListener("touchmove", handleTouchMove, true);
+    barEl.removeEventListener("touchend", handleTouchEnd, true);
+    barEl.removeEventListener("touchcancel", handleTouchCancel, true);
+    art.off("video:timeupdate", handleTimeUpdate);
+    art.off("video:seeked", clearPendingSeek);
+    art.off("video:emptied", clearPendingSeek);
+  };
+}
+
 function bindProgressPreview(
   art: Artplayer,
   video: HTMLVideoElement,
@@ -2597,7 +2875,14 @@ function syncPreviewVideo(video: HTMLVideoElement | null, ratio: number) {
   const target = clamp(ratio * video.duration, 0, Math.max(0, video.duration - 0.05));
   if (Math.abs(video.currentTime - target) > 0.25) {
     try {
-      video.currentTime = target;
+      const fastSeekable = video as HTMLVideoElement & {
+        fastSeek?: (time: number) => void;
+      };
+      if (typeof fastSeekable.fastSeek === "function") {
+        fastSeekable.fastSeek(target);
+      } else {
+        video.currentTime = target;
+      }
     } catch {
       // ignore
     }

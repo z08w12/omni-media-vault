@@ -648,6 +648,11 @@
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
 }
 
+.video-player__seek-preview--hidden {
+  opacity: 0;
+  visibility: hidden;
+}
+
 .video-player__seek-preview video {
   display: block;
   width: 100%;
