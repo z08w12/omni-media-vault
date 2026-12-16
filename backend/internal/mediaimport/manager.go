@@ -21,6 +21,7 @@ import (
 	"github.com/video-site/backend/internal/catalog"
 	"github.com/video-site/backend/internal/drives/localupload"
 	"github.com/video-site/backend/internal/drives/telegramstorage"
+	"github.com/video-site/backend/internal/mediaasset"
 	"github.com/video-site/backend/internal/persistence"
 	"github.com/video-site/backend/internal/videoname"
 	"github.com/video-site/backend/internal/ytdlp"
@@ -57,6 +58,7 @@ type Config struct {
 	Catalog         *catalog.Catalog
 	UploadDir       string
 	FFprobePath     string
+	FFmpegPath      string
 	DiskReserve     int64
 	GetDiskReserve  func() int64
 	IdleTimeout     time.Duration
@@ -69,6 +71,7 @@ type Manager struct {
 	catalog         *catalog.Catalog
 	uploadDir       string
 	ffprobePath     string
+	ffmpegPath      string
 	diskReserve     int64
 	getDiskReserve  func() int64
 	idleTimeout     time.Duration
@@ -106,6 +109,9 @@ func New(cfg Config) (*Manager, error) {
 	if cfg.FFprobePath == "" {
 		cfg.FFprobePath = "ffprobe"
 	}
+	if cfg.FFmpegPath == "" {
+		cfg.FFmpegPath = "ffmpeg"
+	}
 	if cfg.DiskReserve <= 0 {
 		cfg.DiskReserve = defaultDiskReserve
 	}
@@ -131,6 +137,7 @@ func New(cfg Config) (*Manager, error) {
 		telegramSource:  cfg.TelegramSource,
 		uploadDir:       cfg.UploadDir,
 		ffprobePath:     cfg.FFprobePath,
+		ffmpegPath:      cfg.FFmpegPath,
 		diskReserve:     cfg.DiskReserve,
 		getDiskReserve:  cfg.GetDiskReserve,
 		idleTimeout:     cfg.IdleTimeout,
@@ -470,6 +477,19 @@ func (m *Manager) processJob(ctx context.Context, job *catalog.RemoteUploadJob) 
 	title, err := resolveTitle(job, metadata, ext)
 	if err != nil {
 		return err
+	}
+	if !isImageExtension(ext) {
+		if newSize, changed, fastErr := mediaasset.EnsureMP4Faststart(ctx, m.ffmpegPath, partPath); fastErr != nil {
+			applog.Warn(ctx, "MP4 faststart 预处理失败，保留原文件", fastErr, applog.Fields{Component: "mediaimport", Stage: "faststart"})
+		} else if changed {
+			metadata.Size = newSize
+			if job.SourceKind == "telegram" {
+				source.Size = newSize
+			}
+		}
+	}
+	if job.SourceKind == "telegram" {
+		_ = os.Chmod(source.Path, 0o644)
 	}
 	if err := m.catalog.TransitionRemoteUploadJob(
 		ctx,

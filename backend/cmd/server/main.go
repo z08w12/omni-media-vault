@@ -171,6 +171,10 @@ func main() {
 	app.proxy = proxy.New(app.registry)
 	app.proxy.SetAllowForcedRelay(cfg.Proxy.AllowsForcedRelay())
 	app.proxy.SetStreamStatusReporter(app.recordPlaybackDriveStatus)
+	if accelPrefix := strings.TrimSpace(os.Getenv("VIDEO_NGINX_ACCEL_PREFIX")); accelPrefix != "" {
+		app.proxy.SetNginxAccel(cfg.Storage.DataDir, accelPrefix)
+		log.Printf("[proxy] nginx X-Accel-Redirect enabled prefix=%s data_dir=%s", accelPrefix, cfg.Storage.DataDir)
+	}
 
 	// 初始化本地内置盘；外部云盘放到 HTTP 服务启动后异步挂载，避免上游
 	// 登录态校验拖慢端口监听。
@@ -223,6 +227,7 @@ func main() {
 		Catalog:        cat,
 		UploadDir:      app.localUploadDir(),
 		FFprobePath:    cfg.Preview.FFprobePath,
+		FFmpegPath:     cfg.Preview.FFmpegPath,
 		DiskReserve:    cfg.RemoteUpload.DiskReserveBytes,
 		GetDiskReserve: func() int64 { return configManager.RemoteUploadSettings().DiskReserveBytes },
 		IdleTimeout:    time.Duration(cfg.RemoteUpload.IdleTimeoutSeconds) * time.Second,

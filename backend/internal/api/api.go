@@ -28,6 +28,7 @@ import (
 	"github.com/video-site/backend/internal/drives/localstorage"
 	"github.com/video-site/backend/internal/drives/localupload"
 	"github.com/video-site/backend/internal/localpath"
+	"github.com/video-site/backend/internal/mediaasset"
 	"github.com/video-site/backend/internal/persistence"
 	"github.com/video-site/backend/internal/proxy"
 	"github.com/video-site/backend/internal/subtitles"
@@ -1190,6 +1191,10 @@ func (s *Server) handleUploadVideo(w http.ResponseWriter, r *http.Request) {
 		_ = os.Remove(partPath)
 		writeErr(w, r, http.StatusInternalServerError, err)
 		return
+	}
+	if newSize, changed, fastErr := mediaasset.EnsureMP4Faststart(r.Context(), "ffmpeg", partPath); fastErr == nil && changed {
+		size = newSize
+		_ = os.Chmod(partPath, 0o644)
 	}
 
 	// The potentially long request-body copy above writes an excluded .part

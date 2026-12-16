@@ -459,6 +459,7 @@ func (s *Service) executeTranscode(ctx context.Context, videoID string) error {
 		if err := moveOrCopyFile(tempDest, targetPath); err != nil {
 			return fmt.Errorf("place transcoded telegram file: %w", err)
 		}
+		_ = os.Chmod(targetPath, 0o644)
 		if sourcePath != targetPath {
 			_ = os.Remove(sourcePath)
 		}
@@ -475,6 +476,7 @@ func (s *Service) executeTranscode(ctx context.Context, videoID string) error {
 		if err := moveOrCopyFile(tempDest, targetPath); err != nil {
 			return fmt.Errorf("place transcoded upload file: %w", err)
 		}
+		_ = os.Chmod(targetPath, 0o644)
 		if sourcePath != targetPath {
 			_ = os.Remove(sourcePath)
 		}

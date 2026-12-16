@@ -360,6 +360,9 @@ func (s *Server) serveUploadedVideo(w http.ResponseWriter, r *http.Request, v *c
 		return
 	}
 	w.Header().Set("Cache-Control", "private, max-age=300")
+	if s.Proxy != nil && s.Proxy.ServeLocalAccel(w, r, path, "") {
+		return
+	}
 	http.ServeFile(w, r, path)
 }
 

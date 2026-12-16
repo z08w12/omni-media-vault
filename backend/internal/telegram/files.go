@@ -192,6 +192,7 @@ func (s *Service) Fetch(ctx context.Context, j *catalog.RemoteUploadJob, progres
 					return out, &mediaimport.SourceError{Message: "无法保存下载的 Telegram 媒体"}
 				}
 			}
+			_ = os.Chmod(destination, 0o644)
 			if err = syncLibrary(destination, filepath.Dir(destination)); err != nil {
 				return out, &mediaimport.SourceError{Message: "无法确认 TG 媒体已落盘", WaitForAvailability: true}
 			}
@@ -279,6 +280,12 @@ func (s *Service) Fetch(ctx context.Context, j *catalog.RemoteUploadJob, progres
 						data, readErr := os.ReadFile(extra.Path)
 						if readErr == nil {
 							_ = os.WriteFile(extraDest, data, 0644)
+						}
+					}
+					_ = os.Chmod(extraDest, 0o644)
+					if !extra.IsPhoto && !isImageExtension(extraExt) {
+						if newSize, changed, fastErr := mediaasset.EnsureMP4Faststart(ctx, "ffmpeg", extraDest); fastErr == nil && changed {
+							extra.Size = newSize
 						}
 					}
 					_ = syncLibrary(extraDest, filepath.Dir(extraDest))
@@ -386,6 +393,7 @@ func (s *Service) Fetch(ctx context.Context, j *catalog.RemoteUploadJob, progres
 				return out, &mediaimport.SourceError{Message: fmt.Sprintf("无法保存下载的 %s 视频", platformName)}
 			}
 		}
+		_ = os.Chmod(destination, 0o644)
 		if err = syncLibrary(destination, filepath.Dir(destination)); err != nil {
 			return out, &mediaimport.SourceError{Message: "无法确认 TG 视频已落盘", WaitForAvailability: true}
 		}
@@ -508,6 +516,7 @@ func (s *Service) Fetch(ctx context.Context, j *catalog.RemoteUploadJob, progres
 	if err = os.Rename(f.Name(), destination); err != nil {
 		return out, &mediaimport.SourceError{Message: "无法接管 TG 视频，请检查共享目录写入权限及 library 是否位于同一文件系统", WaitForAvailability: true}
 	}
+	_ = os.Chmod(destination, 0o644)
 	if err = syncLibrary(destination, filepath.Dir(destination), filepath.Dir(f.Name())); err != nil {
 		return out, &mediaimport.SourceError{Message: "无法确认 TG 视频已落盘", WaitForAvailability: true}
 	}

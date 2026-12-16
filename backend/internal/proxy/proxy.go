@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -91,6 +92,10 @@ type Proxy struct {
 	statusReporter StreamStatusReporter
 	reportedStatus map[string]string
 	initErrors     map[string]driveInitError
+
+	accelMu      sync.RWMutex
+	accelDataDir string
+	accelPrefix  string
 }
 
 // StreamStatusReporter receives playback-observed drive health transitions.
@@ -436,8 +441,11 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, link *drives.Strea
 		return fmt.Errorf("bad upstream url: %w", err)
 	}
 	if localPath, ok := localFilePath(u, link.URL); ok {
+		setStreamResponseHeaders(w.Header(), downloadName)
+		if p.ServeLocalAccel(w, r, localPath, downloadName) {
+			return nil
+		}
 		if downloadName == "" {
-			setStreamResponseHeaders(w.Header(), "")
 			http.ServeFile(w, r, localPath)
 			return nil
 		}
@@ -453,7 +461,6 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, link *drives.Strea
 		if !info.Mode().IsRegular() {
 			return os.ErrNotExist
 		}
-		setStreamResponseHeaders(w.Header(), downloadName)
 		http.ServeContent(w, r, downloadName, info.ModTime(), file)
 		return nil
 	}
@@ -684,10 +691,133 @@ func driveLabel(kind string) string {
 	}
 }
 
+// SetNginxAccel configures Nginx X-Accel-Redirect internal URI mapping for local media directories.
+func (p *Proxy) SetNginxAccel(dataDir, prefix string) {
+	dataDir = strings.TrimSpace(dataDir)
+	prefix = strings.TrimRight(strings.TrimSpace(prefix), "/")
+	var absDir string
+	if dataDir != "" {
+		if abs, err := filepath.Abs(dataDir); err == nil {
+			absDir = filepath.Clean(abs)
+		}
+	}
+	p.accelMu.Lock()
+	if absDir == "" || prefix == "" {
+		p.accelDataDir = ""
+		p.accelPrefix = ""
+	} else {
+		p.accelDataDir = absDir
+		p.accelPrefix = prefix
+	}
+	p.accelMu.Unlock()
+}
+
+// ServeLocalAccel attempts to delegate local file delivery to Nginx via X-Accel-Redirect.
+// Returns true if the response was handled; otherwise the caller should fall back to Go file serving.
+func (p *Proxy) ServeLocalAccel(w http.ResponseWriter, r *http.Request, localPath, downloadName string) bool {
+	if p == nil || r == nil || w == nil {
+		return false
+	}
+	p.accelMu.RLock()
+	dataDir := p.accelDataDir
+	prefix := p.accelPrefix
+	p.accelMu.RUnlock()
+	if dataDir == "" || prefix == "" {
+		return false
+	}
+	if r.Header.Get("X-Nginx-Accel") != "1" {
+		return false
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+
+	info, err := os.Stat(localPath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o004 == 0 {
+		return false
+	}
+
+	absLocal, err := filepath.Abs(localPath)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(dataDir, filepath.Clean(absLocal))
+	if err != nil {
+		return false
+	}
+	slashRel := filepath.ToSlash(rel)
+	if !isAllowedAccelRelPath(slashRel) {
+		return false
+	}
+
+	segments := strings.Split(slashRel, "/")
+	escapedSegments := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+		escapedSegments = append(escapedSegments, url.PathEscape(seg))
+	}
+	accelURI := prefix + "/" + strings.Join(escapedSegments, "/")
+
+	if w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", detectAccelContentType(absLocal))
+	}
+	if downloadName != "" && w.Header().Get("Content-Disposition") == "" {
+		setStreamResponseHeaders(w.Header(), downloadName)
+	}
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("X-Accel-Redirect", accelURI)
+	w.WriteHeader(http.StatusOK)
+	return true
+}
+
+func isAllowedAccelRelPath(slashRel string) bool {
+	return strings.HasPrefix(slashRel, "telegram/library/") ||
+		strings.HasPrefix(slashRel, "uploads/") ||
+		strings.HasPrefix(slashRel, "previews/")
+}
+
+func detectAccelContentType(path string) string {
+	if ct := mime.TypeByExtension(filepath.Ext(path)); ct != "" {
+		return ct
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "application/octet-stream"
+	}
+	defer f.Close()
+
+	var buf [512]byte
+	n, _ := io.ReadFull(f, buf[:])
+	if n <= 0 {
+		return "application/octet-stream"
+	}
+	head := buf[:n]
+	if n >= 12 && bytes.Equal(head[4:8], []byte("ftyp")) {
+		if bytes.Equal(head[8:12], []byte("qt  ")) {
+			return "video/quicktime"
+		}
+		return "video/mp4"
+	}
+	if n >= 4 && head[0] == 0x1a && head[1] == 0x45 && head[2] == 0xdf && head[3] == 0xa3 {
+		return "video/webm"
+	}
+	if ct := http.DetectContentType(head); ct != "" {
+		return ct
+	}
+	return "application/octet-stream"
+}
+
 // ServeLocal 服务本地预览视频文件
 func (p *Proxy) ServeLocal(w http.ResponseWriter, r *http.Request, path string) {
 	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+	}
+	if p.ServeLocalAccel(w, r, path, "") {
+		return
+	}
 	http.ServeFile(w, r, path)
 }
 
