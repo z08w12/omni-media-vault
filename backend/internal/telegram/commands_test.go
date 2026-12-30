@@ -70,6 +70,7 @@ func TestServiceRegistersPrivateCommandMenu(t *testing.T) {
 			"commands": []any{
 				map[string]any{"command": "start", "description": "开始"},
 				map[string]any{"command": "help", "description": "使用说明"},
+				map[string]any{"command": "find", "description": "跨频道搜片"},
 				map[string]any{"command": "status", "description": "转存统计"},
 				map[string]any{"command": "id", "description": "我的 Telegram ID"},
 			},

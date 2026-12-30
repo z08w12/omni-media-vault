@@ -13,8 +13,9 @@ import (
 const (
 	commandStart  = "start"
 	commandHelp   = "help"
-	commandID     = "id"
+	commandFind   = "find"
 	commandStatus = "status"
+	commandID     = "id"
 )
 
 type botCommand struct {
@@ -63,6 +64,7 @@ func registerCommandMenu(ctx context.Context, c *client) error {
 		"commands": []botCommand{
 			{Command: commandStart, Description: "开始"},
 			{Command: commandHelp, Description: "使用说明"},
+			{Command: commandFind, Description: "跨频道搜片"},
 			{Command: commandStatus, Description: "转存统计"},
 			{Command: commandID, Description: "我的 Telegram ID"},
 		},

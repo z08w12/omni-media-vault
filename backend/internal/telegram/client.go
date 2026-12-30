@@ -128,7 +128,14 @@ type message struct {
 	Video                *media         `json:"video"`
 	Document             *media         `json:"document"`
 }
+type callbackQuery struct {
+	ID      string   `json:"id"`
+	From    user     `json:"from"`
+	Message *message `json:"message,omitempty"`
+	Data    string   `json:"data"`
+}
 type update struct {
-	ID      int64    `json:"update_id"`
-	Message *message `json:"message"`
+	ID            int64          `json:"update_id"`
+	Message       *message       `json:"message"`
+	CallbackQuery *callbackQuery `json:"callback_query,omitempty"`
 }

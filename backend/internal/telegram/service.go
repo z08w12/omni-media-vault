@@ -55,6 +55,9 @@ type Service struct {
 	client           *client
 	progressEditsMu  sync.Mutex
 	progressEdits    map[string]time.Time
+	searchMu         sync.Mutex
+	searchSessions   map[string]*searchSession
+	searchMTProto    func(ctx context.Context, query, mode string, limit int) (*MTProtoSearchResult, error)
 	botID            int64
 	wg               sync.WaitGroup
 	cancel           context.CancelFunc
@@ -67,8 +70,9 @@ func New(cfg config.Telegram, token string, cat *catalog.Catalog, uploadDir stri
 		cat:           cat,
 		uploadDir:     uploadDir,
 		reserve:       reserve,
-		status:        Status{Enabled: cfg.Enabled, State: "disabled", Config: cfg},
-		progressEdits: make(map[string]time.Time),
+		status:         Status{Enabled: cfg.Enabled, State: "disabled", Config: cfg},
+		progressEdits:  make(map[string]time.Time),
+		searchSessions: make(map[string]*searchSession),
 	}
 }
 func (s *Service) SetWake(wake func()) { s.mu.Lock(); s.wakeImports = wake; s.mu.Unlock() }
@@ -283,7 +287,7 @@ func (s *Service) receive(ctx context.Context) {
 		for ctx.Err() == nil {
 			pollCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
 			var updates []update
-			err = c.call(pollCtx, "getUpdates", map[string]any{"offset": offset, "timeout": 30, "allowed_updates": []string{"message"}}, &updates)
+			err = c.call(pollCtx, "getUpdates", map[string]any{"offset": offset, "timeout": 30, "allowed_updates": []string{"message", "callback_query"}}, &updates)
 			cancel()
 			if err != nil {
 				var apiErr *APIError
@@ -332,10 +336,30 @@ func (s *Service) receive(ctx context.Context) {
 	}
 }
 func (s *Service) accept(ctx context.Context, u update) error {
+	if u.CallbackQuery != nil {
+		return s.acceptCallbackQuery(ctx, u)
+	}
 	// Keep the fallback timestamp in the buffered message too, so collecting an
 	// album or restarting the receiver does not change an untitled video's name.
 	if m := u.Message; m != nil && m.Date <= 0 {
 		m.Date = time.Now().Unix()
+	}
+	if m := u.Message; m != nil && m.Chat.Type == "private" && s.Allowed(m.From.ID) {
+		if isFind, query, mode := parseFindCommand(m.Text); isFind && query != "" && s.cfg.UserClientEnabled && s.cfg.APIID != "" && s.cfg.APIHash != "" && s.cfg.SessionString != "" {
+			r := catalog.TelegramReceipt{
+				BotID:     s.BotID(),
+				UpdateID:  u.ID,
+				ChatID:    m.Chat.ID,
+				MessageID: m.ID,
+				SenderID:  m.From.ID,
+				Response:  "__ignore__",
+			}
+			if err := s.cat.AcceptTelegramUpdateWithTags(ctx, r, nil, "", "", s.cfg.MaxPendingJobs, nil); err != nil {
+				return err
+			}
+			go s.runFindCommand(m.Chat.ID, m.ID, m.From.ID, query, mode)
+			return nil
+		}
 	}
 	if m := u.Message; m != nil && m.MediaGroupID != "" && m.Chat.Type == "private" && s.Allowed(m.From.ID) {
 		return s.stageMediaGroup(ctx, u)
@@ -377,6 +401,17 @@ func (s *Service) prepareImport(ctx context.Context, u update) (catalog.Telegram
 				r.Response = responseNeedsAccess
 				if s.Allowed(m.From.ID) {
 					r.Response = responseStatus
+				}
+			} else if isFind, query, _ := parseFindCommand(m.Text); isFind {
+				r.Response = responseNeedsAccess
+				if s.Allowed(m.From.ID) {
+					if query == "" {
+						r.Response = responseFindUsage
+					} else if !s.cfg.UserClientEnabled || s.cfg.APIID == "" || s.cfg.APIHash == "" || s.cfg.SessionString == "" {
+						r.Response = "请先在网站后台 -> Telegram 配置并启用 MTProto 客户端后再使用跨频道搜片"
+					} else {
+						r.Response = "__ignore__"
+					}
 				}
 			} else if s.Allowed(m.From.ID) {
 				r.Response = responseUnsupported

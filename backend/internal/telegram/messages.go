@@ -16,6 +16,7 @@ const (
 	responseHelp        = "help"
 	responseUserID      = "user_id"
 	responseStatus      = "status"
+	responseFindUsage   = "find_usage"
 	responseNeedsAccess = "needs_access"
 	responseUnsupported = "unsupported_media"
 )
@@ -30,11 +31,18 @@ func renderReceiptMessage(r catalog.TelegramReceipt) botMessage {
 	case responseHelp:
 		return botMessage{text: "🎬 <b>保存媒体到 91</b>\n\n" +
 			"直接向机器人发送或转发视频、图片\n" +
-			"或发送公开 X (Twitter) / YouTube 视频链接\n" +
+			"或发送公开 X (Twitter) / YouTube / Telegram 链接\n" +
 			"媒体附带的第一行文字会作为标题\n" +
 			"附带的 #标签 会自动添加为标签\n\n" +
+			"/find 关键词 跨频道搜片（支持一键转存）\n" +
 			"/status 转存统计\n" +
 			"/id 查看当前 Telegram ID"}
+	case responseFindUsage:
+		return botMessage{text: "🔍 <b>跨频道搜片用法</b>\n\n" +
+			"<code>/find 关键词</code> — 跨已加入频道搜视频与带评论资源帖\n" +
+			"<code>/find -v 关键词</code> — 仅搜直发视频帖\n" +
+			"<code>/find -a 关键词</code> — 包含所有群组与图集\n\n" +
+			"示例：<code>/find 北北学姐</code>"}
 	case responseUserID:
 		return botMessage{text: "👤 <b>你的 Telegram ID</b>\n\n<code>" + strconv.FormatInt(r.SenderID, 10) +
 			"</code>"}

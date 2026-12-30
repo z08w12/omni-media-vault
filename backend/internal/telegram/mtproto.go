@@ -503,3 +503,94 @@ func DownloadMTProtoPost(
 
 	return result, nil
 }
+
+type MTProtoSearchItem struct {
+	Channel   string `json:"channel"`
+	ChannelID string `json:"channel_id"`
+	ChatTitle string `json:"chat_title"`
+	MsgID     int64  `json:"msg_id"`
+	URL       string `json:"url"`
+	UniqueID  string `json:"unique_id"`
+	Kind      string `json:"kind"` // "video", "photo_comments", "photo"
+	Duration  int    `json:"duration"`
+	Size      int64  `json:"size"`
+	Views     int64  `json:"views"`
+	Replies   int    `json:"replies"`
+	Date      int64  `json:"date"`
+	Title     string `json:"title"`
+	Exact     bool   `json:"exact"`
+}
+
+type MTProtoSearchResult struct {
+	OK    bool                `json:"ok"`
+	Query string              `json:"query"`
+	Mode  string              `json:"mode"`
+	Total int                 `json:"total"`
+	Items []MTProtoSearchItem `json:"items"`
+	Error string              `json:"error,omitempty"`
+}
+
+// SearchMTProtoMessages searches videos and media posts across joined Telegram channels/groups.
+func SearchMTProtoMessages(
+	ctx context.Context,
+	apiID, apiHash, session, query, mode string,
+	limit int,
+) (*MTProtoSearchResult, error) {
+	scriptsDir := FindScriptsDir()
+	pythonPath := FindPythonExecutable(scriptsDir)
+	scriptPath, err := FindTgDownloaderScript(scriptsDir)
+	if err != nil {
+		return nil, err
+	}
+	if mode == "" {
+		mode = "default"
+	}
+	if limit <= 0 {
+		limit = 24
+	}
+
+	cmdCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(cmdCtx, pythonPath, scriptPath, "search",
+		"--api-id", apiID,
+		"--api-hash", apiHash,
+		"--session", session,
+		"--query", query,
+		"--mode", mode,
+		"--limit", strconv.Itoa(limit),
+	)
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err = cmd.Run()
+	outBytes := bytes.TrimSpace(stdout.Bytes())
+
+	var res MTProtoSearchResult
+	if len(outBytes) > 0 {
+		if jsonErr := json.Unmarshal(outBytes, &res); jsonErr == nil {
+			if !res.OK {
+				if res.Error != "" {
+					return &res, errors.New(res.Error)
+				}
+				return &res, errors.New("跨频道搜索失败")
+			}
+			return &res, nil
+		}
+	}
+
+	if err != nil {
+		errStr := strings.TrimSpace(stderr.String())
+		if errStr == "" {
+			errStr = strings.TrimSpace(stdout.String())
+		}
+		if errStr == "" {
+			errStr = err.Error()
+		}
+		return nil, errors.New(errStr)
+	}
+
+	return nil, errors.New("无法解析跨频道搜索结果")
+}

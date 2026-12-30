@@ -63,6 +63,15 @@ def parse_args():
     dl_p.add_argument("--out-dir", required=True, help="Destination directory for download")
     dl_p.add_argument("--max-size", type=int, default=0, help="Maximum allowed file size in bytes")
 
+    # Subcommand: search
+    sr_p = subparsers.add_parser("search", help="Search media across joined channels and groups")
+    sr_p.add_argument("--api-id", required=True, help="Telegram API ID")
+    sr_p.add_argument("--api-hash", required=True, help="Telegram API Hash")
+    sr_p.add_argument("--session", required=True, help="StringSession string")
+    sr_p.add_argument("--query", required=True, help="Search query")
+    sr_p.add_argument("--mode", choices=["default", "video", "all"], default="default", help="Search filter mode")
+    sr_p.add_argument("--limit", type=int, default=24, help="Maximum number of results to return")
+
     return parser.parse_args()
 
 
@@ -508,6 +517,225 @@ async def do_download(args):
         sys.exit(1)
 
 
+def inspect_raw_media(m):
+    """Inspect a raw Telethon Message returned by SearchGlobalRequest."""
+    media = getattr(m, "media", None)
+    if not media:
+        return None, 0, 0, ""
+
+    if isinstance(media, types.MessageMediaPhoto):
+        return "photo", 0, 0, ""
+
+    if isinstance(media, types.MessageMediaDocument) and getattr(media, "document", None):
+        doc = media.document
+        mime = (getattr(doc, "mime_type", "") or "").lower()
+        size = int(getattr(doc, "size", 0) or 0)
+        duration = 0
+        file_name = ""
+        is_video_attr = False
+        for attr in (getattr(doc, "attributes", None) or []):
+            if isinstance(attr, types.DocumentAttributeVideo):
+                is_video_attr = True
+                duration = int(getattr(attr, "duration", 0) or 0)
+            elif isinstance(attr, types.DocumentAttributeFilename):
+                file_name = getattr(attr, "file_name", "") or ""
+        lower_name = file_name.lower()
+        if is_video_attr or mime.startswith("video/") or lower_name.endswith((".mp4", ".mkv", ".mov", ".webm", ".avi", ".ts", ".flv")):
+            return "video", duration, size, file_name
+        if mime.startswith("image/") or lower_name.endswith((".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")):
+            return "photo", 0, size, file_name
+
+    return None, 0, 0, ""
+
+
+async def do_search(args):
+    try:
+        api_id = int(str(args.api_id).strip())
+        api_hash = str(args.api_hash).strip()
+        session_str = str(args.session).strip()
+        query = str(args.query).strip()
+        mode = str(args.mode or "default").strip()
+        limit = max(1, min(48, int(args.limit or 24)))
+
+        if not query:
+            print(json.dumps({"ok": False, "error": "搜索关键词不能为空"}), flush=True)
+            sys.exit(1)
+
+        client = TelegramClient(StringSession(session_str), api_id, api_hash)
+        await client.connect()
+        if not await client.is_user_authorized():
+            await client.disconnect()
+            print(json.dumps({"ok": False, "error": "MTProto 客户端 Session 已失效或未授权"}), flush=True)
+            sys.exit(1)
+
+        async def run_global(flt, broadcasts_only, fetch_limit):
+            res = await client(functions.messages.SearchGlobalRequest(
+                q=query,
+                filter=flt,
+                min_date=0,
+                max_date=0,
+                offset_rate=0,
+                offset_peer=types.InputPeerEmpty(),
+                offset_id=0,
+                limit=fetch_limit,
+                broadcasts_only=broadcasts_only,
+            ))
+            chat_map = {c.id: c for c in (res.chats or [])}
+            return list(res.messages or []), chat_map
+
+        raw_messages = []
+        chats = {}
+        if mode == "video":
+            msgs, cmap = await run_global(types.InputMessagesFilterVideo(), True, 80)
+            raw_messages.extend(msgs)
+            chats.update(cmap)
+        elif mode == "all":
+            msgs, cmap = await run_global(types.InputMessagesFilterPhotoVideo(), False, 80)
+            raw_messages.extend(msgs)
+            chats.update(cmap)
+        else:
+            msgs_v, cmap_v = await run_global(types.InputMessagesFilterVideo(), True, 60)
+            msgs_pv, cmap_pv = await run_global(types.InputMessagesFilterPhotoVideo(), True, 60)
+            raw_messages.extend(msgs_v)
+            raw_messages.extend(msgs_pv)
+            chats.update(cmap_v)
+            chats.update(cmap_pv)
+
+        await client.disconnect()
+
+        tokens = [tok.lower() for tok in query.split() if tok.strip()]
+        seen_msg_keys = set()
+        grouped_best = {}
+        standalone_items = []
+
+        for m in raw_messages:
+            if not isinstance(m, types.Message):
+                continue
+            peer_channel_id = getattr(getattr(m, "peer_id", None), "channel_id", None)
+            if not peer_channel_id:
+                continue
+            ch = chats.get(peer_channel_id)
+            if not isinstance(ch, types.Channel):
+                continue
+            if mode != "all" and not getattr(ch, "broadcast", False):
+                continue
+
+            msg_key = (peer_channel_id, m.id)
+            if msg_key in seen_msg_keys:
+                continue
+            seen_msg_keys.add(msg_key)
+
+            media_kind, duration, size, file_name = inspect_raw_media(m)
+            if not media_kind:
+                continue
+
+            replies = int(getattr(getattr(m, "replies", None), "replies", 0) or 0)
+            views = int(getattr(m, "views", 0) or 0)
+            kind = media_kind
+            if media_kind == "photo" and replies > 0:
+                kind = "photo_comments"
+
+            text = (getattr(m, "message", "") or "").strip()
+            chat_title = (getattr(ch, "title", "") or "").strip()
+            username = (getattr(ch, "username", "") or "").strip()
+
+            haystack = (text + " " + file_name + " " + chat_title).lower()
+            exact = all(tok in haystack for tok in tokens) if tokens else True
+
+            # 默认模式优先展示视频帖和带评论帖；纯图片贴仅在精确命中关键词时保留
+            if mode == "default" and kind == "photo" and not exact:
+                continue
+
+            first_line = ""
+            for line in text.splitlines():
+                s_line = line.strip()
+                if s_line:
+                    first_line = s_line
+                    break
+            if not first_line:
+                first_line = file_name or f"{chat_title or '频道'} #{m.id}"
+            if len(first_line) > 90:
+                first_line = first_line[:89] + "…"
+
+            if username:
+                channel_ref = username
+                post_url = f"https://t.me/{username}/{m.id}"
+                unique_id = f"tg:{username}_{m.id}"
+            else:
+                channel_ref = f"-100{peer_channel_id}"
+                post_url = f"https://t.me/c/{peer_channel_id}/{m.id}"
+                unique_id = f"tg:c_{peer_channel_id}_{m.id}"
+
+            date_ts = int(m.date.timestamp()) if getattr(m, "date", None) else 0
+            item = {
+                "channel": channel_ref,
+                "channel_id": f"-100{peer_channel_id}",
+                "chat_title": chat_title or username or f"频道 {peer_channel_id}",
+                "msg_id": m.id,
+                "url": post_url,
+                "unique_id": unique_id,
+                "kind": kind,
+                "duration": duration,
+                "size": size,
+                "views": views,
+                "replies": replies,
+                "date": date_ts,
+                "title": first_line,
+                "caption": text,
+                "exact": exact,
+            }
+
+            grouped_id = getattr(m, "grouped_id", None)
+            if grouped_id:
+                gkey = (peer_channel_id, grouped_id)
+                prev = grouped_best.get(gkey)
+                if not prev:
+                    grouped_best[gkey] = item
+                else:
+                    # 同一相册优先保留有文案或为视频的那条
+                    prev_score = (1 if prev["caption"] else 0, 1 if prev["kind"] == "video" else 0, prev["size"])
+                    curr_score = (1 if item["caption"] else 0, 1 if item["kind"] == "video" else 0, item["size"])
+                    if curr_score > prev_score:
+                        grouped_best[gkey] = item
+            else:
+                standalone_items.append(item)
+
+        merged = standalone_items + list(grouped_best.values())
+
+        def sort_key(it):
+            kind_rank = 2 if it["kind"] == "video" else (1 if it["kind"] == "photo_comments" else 0)
+            rich_media = 1 if (it["size"] >= 5 * 1024 * 1024 or it["replies"] > 0) else 0
+            return (1 if it["exact"] else 0, kind_rank, rich_media, it["date"])
+
+        merged.sort(key=sort_key, reverse=True)
+        final_items = []
+        for it in merged[:limit]:
+            it_out = dict(it)
+            it_out.pop("caption", None)
+            final_items.append(it_out)
+
+        print(json.dumps({
+            "ok": True,
+            "query": query,
+            "mode": mode,
+            "total": len(final_items),
+            "items": final_items
+        }), flush=True)
+
+    except errors.FloodWaitError as e:
+        print(json.dumps({
+            "ok": False,
+            "error": f"触发 Telegram 频率限制，请 {e.seconds} 秒后重试"
+        }), flush=True)
+        sys.exit(1)
+    except Exception as e:
+        print(json.dumps({
+            "ok": False,
+            "error": f"跨频道搜索失败: {str(e)}"
+        }), flush=True)
+        sys.exit(1)
+
+
 def main():
     args = parse_args()
     if args.command == "test":
@@ -518,6 +746,8 @@ def main():
         asyncio.run(do_sign_in(args))
     elif args.command == "download":
         asyncio.run(do_download(args))
+    elif args.command == "search":
+        asyncio.run(do_search(args))
 
 
 if __name__ == "__main__":
